@@ -1,0 +1,93 @@
+name: Build editor fork
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Apply overlay and import editor modules
+        run: |
+          set -e
+          if [ -f overlay.zip ]; then
+            unzip -o overlay.zip -d .
+            rm overlay.zip
+          fi
+          if [ ! -d editor/src ]; then
+            git clone https://github.com/lzhiyong/xedit-app.git /tmp/xedit
+            git -C /tmp/xedit checkout 4e44db15ad503cf70e3cba846f3a832e18ce2e4d
+            cp -r /tmp/xedit/editor/src editor/src
+            cp -r /tmp/xedit/piecetable/src piecetable/src
+            mkdir -p licenses
+            cp /tmp/xedit/LICENSE licenses/xedit-LICENSE-Apache-2.0.txt
+          fi
+
+      - name: Commit imported files
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+          else
+            git commit -m "Add built-in editor"
+            git push
+          fi
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK and CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Build debug APK
+        id: build
+        run: |
+          chmod +x gradlew
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee build.log
+          echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Error summary
+        if: steps.build.outputs.status != '0'
+        run: |
+          {
+            echo '### Build errors'
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Execution failed|FAILED" -A4 build.log | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK
+        if: steps.build.outputs.status == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinuxOnAndroid-editor-debug
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Fail if the build failed
+        if: steps.build.outputs.status != '0'
+        run: exit 1
