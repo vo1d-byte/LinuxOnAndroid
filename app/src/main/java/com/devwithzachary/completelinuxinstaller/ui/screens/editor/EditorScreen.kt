@@ -97,7 +97,7 @@ import java.util.concurrent.Executors
 private val ioExecutor = Executors.newSingleThreadExecutor()
 
 /** Colors the editor view needs, taken from the app's Material 3 color scheme. */
-private class EditorColors(
+private data class EditorColors(
     val background: Int,
     val text: Int,
     val lineNumber: Int,
@@ -112,6 +112,7 @@ private class EditorColors(
 
 /** Per-view bookkeeping, kept in the view's tag. */
 private class ViewState(var dark: Boolean) {
+    var colors: EditorColors? = null
     @Volatile var released = false
     var loaded = false
 }
@@ -286,18 +287,26 @@ fun EditorScreen(
                                 val view = EditorView(ctx)
                                 view.tag = ViewState(editorColors.dark)
                                 configureView(view, editorColors, session.wordWrap)
+                                (view.tag as ViewState).colors = editorColors
                                 liveRef.view = view
                                 attachTab(view, active)
                                 view
                             },
                             update = { view ->
-                                applyColors(view, editorColors)
-                                if (view.isWordwrap() != session.wordWrap) view.setWordwrap(session.wordWrap)
                                 val state = view.tag as? ViewState
-                                if (state != null && state.dark != editorColors.dark) {
-                                    state.dark = editorColors.dark
-                                    installHighlighter(view, active, editorColors.dark)
+                                if (state != null) {
+                                    // update runs on every recomposition: only touch the view on a real change
+                                    if (state.colors != editorColors) {
+                                        state.colors = editorColors
+                                        applyColors(view, editorColors)
+                                    }
+                                    if (state.dark != editorColors.dark) {
+                                        state.dark = editorColors.dark
+                                        installHighlighter(view, active, editorColors.dark)
+                                    }
                                 }
+                                val wrap = session.wordWrap
+                                if (view.isWordwrap() != wrap) view.setWordwrap(wrap)
                             },
                             onRelease = { view ->
                                 releaseTab(view, active)

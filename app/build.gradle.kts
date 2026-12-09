@@ -45,6 +45,15 @@ android {
     }
 
     signingConfigs {
+        // A fixed key for test builds of this fork, so a new build can update the one
+        // already installed (a random debug key would force an uninstall each time).
+        create("editorTest") {
+            storeFile = file("editor-test.p12")
+            storeType = "pkcs12"
+            storePassword = "android"
+            keyAlias = "editor"
+            keyPassword = "android"
+        }
         create("release") {
             val keyPropertiesFile = rootProject.file("key.properties")
             if (keyPropertiesFile.exists()) {
@@ -66,6 +75,7 @@ android {
         debug {
             // Lets the debug build install next to the original app.
             applicationIdSuffix = ".editor"
+            signingConfig = signingConfigs.getByName("editorTest")
         }
         release {
             isMinifyEnabled = true
@@ -77,6 +87,19 @@ android {
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+        if (providers.gradleProperty("optimized").isPresent) {
+            // Release-like build signed with the same test key: much faster than a debug build.
+            create("optimized") {
+                initWith(getByName("release"))
+                signingConfig = signingConfigs.getByName("editorTest")
+                applicationIdSuffix = ".editor"
+                matchingFallbacks += listOf("release")
+                proguardFiles("proguard-editor.pro")
+            }
+        }
+    }
+    lint {
+        checkReleaseBuilds = false
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

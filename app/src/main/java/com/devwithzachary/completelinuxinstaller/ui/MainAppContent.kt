@@ -25,6 +25,8 @@ import com.devwithzachary.completelinuxinstaller.ui.screens.about.AboutScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.container.ContainerDetailScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.container.DeletingContainerScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.dashboard.DashboardScreen
+import com.devwithzachary.completelinuxinstaller.ui.components.BottomBarItem
+import com.devwithzachary.completelinuxinstaller.ui.components.ScrollableBottomBar
 import com.devwithzachary.completelinuxinstaller.ui.screens.donate.DonateScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.editor.EditorScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.settings.SettingsScreen
@@ -190,74 +192,44 @@ fun MainAppContent(viewModel: MainViewModel) {
                 bottomBar = {
                     if (windowSizeClass.isCompact && (isInstalled || splashDismissed) && !isFullscreenScreen &&
                         !((currentScreen == AppScreen.TERMINAL || currentScreen == AppScreen.EDITOR || (currentScreen == AppScreen.DESKTOP && isDesktopRunning)) && isDockedImeVisible)) {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.DASHBOARD,
-                                onClick = {
-                                    selectedContainerTarget = null
-                                    currentScreen = AppScreen.DASHBOARD
-                                },
-                                icon = {
-                                    Icon(
-                                        Icons.Rounded.Home,
-                                        contentDescription = stringResource(R.string.nav_dashboard)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_dashboard)) }
+                        ScrollableBottomBar(
+                            items = listOf(
+                                BottomBarItem(
+                                    selected = currentScreen == AppScreen.DASHBOARD,
+                                    onClick = {
+                                        selectedContainerTarget = null
+                                        currentScreen = AppScreen.DASHBOARD
+                                    },
+                                    icon = Icons.Rounded.Home,
+                                    label = stringResource(R.string.nav_dashboard)
+                                ),
+                                BottomBarItem(
+                                    selected = currentScreen == AppScreen.TERMINAL,
+                                    onClick = { currentScreen = AppScreen.TERMINAL },
+                                    icon = Icons.Rounded.Terminal,
+                                    label = stringResource(R.string.nav_terminal)
+                                ),
+                                BottomBarItem(
+                                    selected = currentScreen == AppScreen.EDITOR,
+                                    onClick = { currentScreen = AppScreen.EDITOR },
+                                    icon = Icons.Rounded.Code,
+                                    label = stringResource(R.string.nav_editor)
+                                ),
+                                BottomBarItem(
+                                    selected = currentScreen == AppScreen.DESKTOP,
+                                    onClick = { currentScreen = AppScreen.DESKTOP },
+                                    icon = Icons.Rounded.DesktopWindows,
+                                    label = stringResource(R.string.nav_desktop),
+                                    badge = isDesktopRunning
+                                ),
+                                BottomBarItem(
+                                    selected = currentScreen == AppScreen.SETTINGS || currentScreen == AppScreen.ABOUT,
+                                    onClick = { currentScreen = AppScreen.SETTINGS },
+                                    icon = Icons.Rounded.Settings,
+                                    label = stringResource(R.string.nav_settings)
+                                )
                             )
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.TERMINAL,
-                                onClick = { currentScreen = AppScreen.TERMINAL },
-                                icon = {
-                                    Icon(
-                                        Icons.Rounded.Terminal,
-                                        contentDescription = stringResource(R.string.nav_terminal)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_terminal)) }
-                            )
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.EDITOR,
-                                onClick = { currentScreen = AppScreen.EDITOR },
-                                icon = {
-                                    Icon(
-                                        Icons.Rounded.Code,
-                                        contentDescription = stringResource(R.string.nav_editor)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_editor)) }
-                            )
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.DESKTOP,
-                                onClick = { currentScreen = AppScreen.DESKTOP },
-                                icon = {
-                                    BadgedBox(
-                                        badge = {
-                                            if (isDesktopRunning) {
-                                                Badge(containerColor = MaterialTheme.colorScheme.primary)
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.DesktopWindows,
-                                            contentDescription = stringResource(R.string.nav_desktop)
-                                        )
-                                    }
-                                },
-                                label = { Text(stringResource(R.string.nav_desktop)) }
-                            )
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.SETTINGS || currentScreen == AppScreen.ABOUT,
-                                onClick = { currentScreen = AppScreen.SETTINGS },
-                                icon = {
-                                    Icon(
-                                        Icons.Rounded.Settings,
-                                        contentDescription = stringResource(R.string.nav_settings)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_settings)) }
-                            )
-                        }
+                        )
                     }
                 }
             ) { innerPadding ->

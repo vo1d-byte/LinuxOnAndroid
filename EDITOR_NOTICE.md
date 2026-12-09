@@ -11,3 +11,9 @@ GPL-3.0, so the combined work in this fork is distributed under GPL-3.0-or-later
 Replace the `LICENSE` file with the GPL-3.0 text before publishing builds.
 
 The editor screen (`ui/screens/editor/`) is new code written for this fork.
+
+## Test signing key
+
+`app/editor-test.p12` is a throwaway key (password `android`) used only to sign test
+builds of this fork, so that a new build can update the installed one. Do not use it
+for anything you publish: generate your own release key for that.
