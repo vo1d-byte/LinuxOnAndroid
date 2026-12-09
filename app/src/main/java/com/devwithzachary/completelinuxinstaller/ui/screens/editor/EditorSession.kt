@@ -1,0 +1,49 @@
+package com.devwithzachary.completelinuxinstaller.ui.screens.editor
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import java.io.File
+
+/** One open file. The text itself lives in the editor view while it is on screen. */
+class EditorTab(val file: File, val containerId: String) {
+    val id: String = file.absolutePath
+    val name: String get() = file.name
+
+    /** Edits kept while the view is not on screen (another tab, another screen). */
+    var unsavedText: String? = null
+    var modified by mutableStateOf(false)
+    var line: Int = 1
+    var column: Int = 1
+}
+
+/** What the editor remembers while the user moves between screens or rotates. */
+class EditorSession : ViewModel() {
+    var containerId by mutableStateOf<String?>(null)
+    var currentDir by mutableStateOf<File?>(null)
+    var activeId by mutableStateOf<String?>(null)
+    var wordWrap by mutableStateOf(false)
+    val tabs = mutableStateListOf<EditorTab>()
+
+    val activeTab: EditorTab? get() = tabs.firstOrNull { it.id == activeId }
+
+    fun activate(tab: EditorTab) {
+        activeId = tab.id
+    }
+
+    fun add(tab: EditorTab) {
+        tabs.add(tab)
+        activeId = tab.id
+    }
+
+    fun close(tab: EditorTab) {
+        val index = tabs.indexOf(tab)
+        if (index < 0) return
+        tabs.removeAt(index)
+        if (activeId == tab.id) {
+            activeId = tabs.getOrNull(minOf(index, tabs.lastIndex))?.id
+        }
+    }
+}

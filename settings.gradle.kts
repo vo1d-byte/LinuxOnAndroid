@@ -40,3 +40,5 @@ listOf(file("local.properties"), file("app/local.properties")).forEach { propFil
 rootProject.name = "LinuxOnAndroid"
 include(":app")
 include(":x11")
+include(":editor")
+include(":piecetable")

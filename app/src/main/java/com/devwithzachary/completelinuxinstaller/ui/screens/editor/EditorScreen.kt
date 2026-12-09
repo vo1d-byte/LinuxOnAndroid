@@ -1,0 +1,891 @@
+package com.devwithzachary.completelinuxinstaller.ui.screens.editor
+
+import android.graphics.Typeface
+import android.util.TypedValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.devwithzachary.completelinuxinstaller.R
+import com.devwithzachary.completelinuxinstaller.model.ContainerInstance
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import x.github.module.editor.view.EditorView
+import java.io.File
+import java.util.concurrent.Executors
+
+private val ioExecutor = Executors.newSingleThreadExecutor()
+
+/** Colors the editor view needs, taken from the app's Material 3 color scheme. */
+private class EditorColors(
+    val background: Int,
+    val text: Int,
+    val lineNumber: Int,
+    val currentLineNumber: Int,
+    val currentLine: Int,
+    val selection: Int,
+    val accent: Int,
+    val gutter: Int,
+    val divider: Int,
+    val dark: Boolean
+)
+
+/** Per-view bookkeeping, kept in the view's tag. */
+private class ViewState(var dark: Boolean) {
+    @Volatile var released = false
+    var loaded = false
+}
+
+private class LiveRef {
+    var view: EditorView? = null
+}
+
+private val EXTRA_KEYS = listOf(
+    "⇥" to "\t", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]",
+    "<" to "<", ">" to ">", ";" to ";", ":" to ":", "\"" to "\"", "'" to "'", "=" to "=",
+    "+" to "+", "-" to "-", "*" to "*", "/" to "/", "\\" to "\\", "|" to "|", "&" to "&",
+    "!" to "!", "?" to "?", "_" to "_", "#" to "#", "$" to "$", "%" to "%", "~" to "~",
+    "`" to "`", "," to ",", "." to "."
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorScreen(
+    containers: List<ContainerInstance>,
+    defaultContainerId: String,
+    onRunInTerminal: (command: String, containerId: String) -> Unit,
+    modifier: Modifier = Modifier,
+    session: EditorSession = viewModel()
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val liveRef = remember { LiveRef() }
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
+
+    val editorColors = EditorColors(
+        background = scheme.surface.toArgb(),
+        text = scheme.onSurface.toArgb(),
+        lineNumber = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
+        currentLineNumber = scheme.primary.toArgb(),
+        currentLine = scheme.surfaceContainerHigh.copy(alpha = 0.6f).toArgb(),
+        selection = scheme.primary.copy(alpha = 0.35f).toArgb(),
+        accent = scheme.primary.toArgb(),
+        gutter = scheme.surfaceContainerLow.toArgb(),
+        divider = scheme.outlineVariant.toArgb(),
+        dark = dark
+    )
+
+    val container: ContainerInstance? = remember(containers, session.containerId, defaultContainerId) {
+        containers.firstOrNull { it.id == session.containerId }
+            ?: containers.firstOrNull { it.id == defaultContainerId }
+            ?: containers.firstOrNull()
+    }
+
+    LaunchedEffect(container?.id) {
+        val c = container ?: return@LaunchedEffect
+        val dir = session.currentDir
+        if (session.containerId != c.id || dir == null || !dir.absolutePath.startsWith(c.rootDir.absolutePath)) {
+            session.containerId = c.id
+            session.currentDir = withContext(Dispatchers.IO) { EditorFiles.homeDir(c.rootDir, c.defaultUser) }
+        }
+    }
+
+    var showFiles by rememberSaveable { mutableStateOf(false) }
+    var showGoto by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var pendingClose by remember { mutableStateOf<EditorTab?>(null) }
+
+    fun message(id: Int, vararg args: Any) {
+        scope.launch { snackbar.showSnackbar(context.getString(id, *args)) }
+    }
+
+    fun openFile(file: File) {
+        val c = container ?: return
+        scope.launch {
+            val target = withContext(Dispatchers.IO) { EditorFiles.resolve(c.rootDir, file) }
+            val existing = session.tabs.firstOrNull { it.id == target.absolutePath }
+            if (existing != null) {
+                session.activate(existing)
+                return@launch
+            }
+            when (val probe = withContext(Dispatchers.IO) { EditorFiles.probe(target) }) {
+                EditorFiles.Probe.Ok -> session.add(EditorTab(target, c.id))
+                EditorFiles.Probe.TooLarge -> message(R.string.editor_too_large)
+                EditorFiles.Probe.Binary -> message(R.string.editor_binary)
+                is EditorFiles.Probe.Failed -> message(R.string.editor_open_failed, probe.message)
+            }
+        }
+    }
+
+    suspend fun saveTab(tab: EditorTab): Boolean {
+        val live = liveRef.view
+        val isLive = live != null && tab.id == session.activeId
+        val text: String
+        var version = 0L
+        if (isLive) {
+            text = live!!.getText()
+            version = live.getTextVersion()
+        } else {
+            text = tab.unsavedText ?: return true
+        }
+        val result = withContext(Dispatchers.IO) { EditorFiles.writeText(tab.file, text) }
+        return if (result.isSuccess) {
+            if (isLive) live!!.markSaved(version)
+            tab.unsavedText = null
+            tab.modified = false
+            true
+        } else {
+            message(R.string.editor_save_failed, result.exceptionOrNull()?.message ?: "")
+            false
+        }
+    }
+
+    fun closeNow(tab: EditorTab) {
+        session.close(tab)
+    }
+
+    fun requestClose(tab: EditorTab) {
+        if (tab.modified) pendingClose = tab else closeNow(tab)
+    }
+
+    val active = session.activeTab
+    val runnable = active != null && EditorRunner.canRun(active.file)
+
+    Box(modifier.fillMaxSize().background(scheme.surface)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+            EditorTopBar(
+                title = active?.name ?: context.getString(R.string.nav_editor),
+                subtitle = active?.let { tab ->
+                    container?.let { EditorFiles.guestPath(it.rootDir, tab.file) } ?: tab.file.absolutePath
+                } ?: container?.name,
+                modified = active?.modified == true,
+                hasFile = active != null,
+                canRun = runnable,
+                menuOpen = menuOpen,
+                wordWrap = session.wordWrap,
+                onFiles = { showFiles = true },
+                onUndo = { liveRef.view?.undo() },
+                onRedo = { liveRef.view?.redo() },
+                onSave = {
+                    val tab = session.activeTab ?: return@EditorTopBar
+                    scope.launch { if (saveTab(tab)) snackbar.showSnackbar(context.getString(R.string.editor_saved)) }
+                },
+                onRun = {
+                    val tab = session.activeTab ?: return@EditorTopBar
+                    scope.launch {
+                        if (!saveTab(tab)) return@launch
+                        val c = containers.firstOrNull { it.id == tab.containerId } ?: return@launch
+                        val command = EditorRunner.commandFor(tab.file, c.rootDir)
+                        if (command == null) message(R.string.editor_no_run) else onRunInTerminal(command, c.id)
+                    }
+                },
+                onMenu = { menuOpen = it },
+                onGoto = { showGoto = true },
+                onToggleWrap = { session.wordWrap = !session.wordWrap },
+                onCloseTab = { session.activeTab?.let { requestClose(it) } }
+            )
+
+            if (session.tabs.isNotEmpty()) {
+                TabStrip(
+                    tabs = session.tabs,
+                    activeId = session.activeId,
+                    onSelect = { session.activate(it) },
+                    onClose = { requestClose(it) }
+                )
+            }
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (active != null) {
+                    key(active.id) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                val view = EditorView(ctx)
+                                view.tag = ViewState(editorColors.dark)
+                                configureView(view, editorColors, session.wordWrap)
+                                liveRef.view = view
+                                attachTab(view, active)
+                                view
+                            },
+                            update = { view ->
+                                applyColors(view, editorColors)
+                                if (view.isWordwrap() != session.wordWrap) view.setWordwrap(session.wordWrap)
+                                val state = view.tag as? ViewState
+                                if (state != null && state.dark != editorColors.dark) {
+                                    state.dark = editorColors.dark
+                                    installHighlighter(view, active, editorColors.dark)
+                                }
+                            },
+                            onRelease = { view ->
+                                releaseTab(view, active)
+                                if (liveRef.view === view) liveRef.view = null
+                            }
+                        )
+                    }
+                } else {
+                    EmptyState(
+                        hasContainer = container != null,
+                        onBrowse = { showFiles = true }
+                    )
+                }
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            }
+
+            if (active != null) {
+                ExtraKeysBar(onKey = { text -> liveRef.view?.insert(text) })
+            }
+        }
+    }
+
+    if (showFiles && container != null) {
+        FilesSheet(
+            containers = containers,
+            container = container,
+            dir = session.currentDir ?: container.rootDir,
+            onDirChange = { session.currentDir = it },
+            onSelectContainer = { c ->
+                session.containerId = c.id
+                scope.launch {
+                    session.currentDir = withContext(Dispatchers.IO) { EditorFiles.homeDir(c.rootDir, c.defaultUser) }
+                }
+            },
+            onOpenFile = { file ->
+                showFiles = false
+                openFile(file)
+            },
+            onDismiss = { showFiles = false },
+            onMessage = { id -> message(id) }
+        )
+    }
+
+    pendingClose?.let { tab ->
+        AlertDialog(
+            onDismissRequest = { pendingClose = null },
+            title = { Text(context.getString(R.string.editor_unsaved_title)) },
+            text = { Text(context.getString(R.string.editor_unsaved_message, tab.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingClose = null
+                    scope.launch { if (saveTab(tab)) closeNow(tab) }
+                }) { Text(context.getString(R.string.editor_save)) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { pendingClose = null }) {
+                        Text(context.getString(R.string.editor_cancel))
+                    }
+                    TextButton(onClick = {
+                        pendingClose = null
+                        tab.unsavedText = null
+                        tab.modified = false
+                        closeNow(tab)
+                    }) { Text(context.getString(R.string.editor_discard)) }
+                }
+            }
+        )
+    }
+
+    if (showGoto) {
+        NameDialog(
+            title = context.getString(R.string.editor_goto_line),
+            confirmLabel = "OK",
+            label = context.getString(R.string.editor_goto_line),
+            keyboardNumber = true,
+            onConfirm = { text ->
+                showGoto = false
+                text.trim().toIntOrNull()?.let { liveRef.view?.gotoLine(it, 1, true) }
+            },
+            onDismiss = { showGoto = false }
+        )
+    }
+}
+
+// region editor view plumbing
+
+private fun configureView(view: EditorView, colors: EditorColors, wrap: Boolean) {
+    view.setTypeface(Typeface.MONOSPACE)
+    view.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, view.resources.displayMetrics))
+    view.setTabSize(4)
+    view.setWordwrap(wrap)
+    view.setGutterEnabled(true)
+    view.setLineNumbersVisible(true)
+    applyColors(view, colors)
+}
+
+private fun applyColors(view: EditorView, c: EditorColors) {
+    view.setBackgroundColor(c.background)
+    view.setTextColor(c.text)
+    view.setLineNumberColor(c.lineNumber)
+    view.setCurrentLineNumberColor(c.currentLineNumber)
+    view.setCurrentLineColor(c.currentLine)
+    view.setSelectionColor(c.selection)
+    view.setHandleColor(c.accent)
+    view.setGutterBackgroundColor(c.gutter)
+    view.setGutterDividerColor(c.divider)
+}
+
+private fun installHighlighter(view: EditorView, tab: EditorTab, dark: Boolean) {
+    val lang = EditorLanguages.forFile(tab.name)
+    if (lang == null) {
+        view.setSyntaxHighlighter(null)
+    } else {
+        view.setSyntaxHighlighter(SimpleHighlighter(lang, if (dark) HighlightPalette.DARK else HighlightPalette.LIGHT))
+    }
+}
+
+/** Fills a fresh view with the tab's text: the stashed edits, or the file read in the background. */
+private fun attachTab(view: EditorView, tab: EditorTab) {
+    val state = view.tag as ViewState
+    val stash = tab.unsavedText
+    if (stash != null) {
+        view.post { loadText(view, tab, stash, restoreModified = true) }
+    } else {
+        ioExecutor.execute {
+            val result = EditorFiles.readText(tab.file)
+            view.post {
+                val text = result.getOrNull()
+                if (text != null) loadText(view, tab, text, restoreModified = false)
+            }
+        }
+    }
+    // keep a reference-free marker so a released view is never touched
+    state.loaded = false
+}
+
+private fun loadText(view: EditorView, tab: EditorTab, text: String, restoreModified: Boolean) {
+    val state = view.tag as? ViewState ?: return
+    if (state.released) return
+    if (!view.setText(text)) {
+        // the layout is being rebuilt: try again shortly
+        view.postDelayed({ loadText(view, tab, text, restoreModified) }, 50)
+        return
+    }
+    state.loaded = true
+    installHighlighter(view, tab, state.dark)
+    view.setOnModifiedChangeListener { modified -> tab.modified = modified }
+    if (restoreModified) {
+        view.markUnsaved()
+        tab.modified = true
+    } else {
+        tab.modified = false
+    }
+    if (tab.line > 1 || tab.column > 1) view.gotoLine(tab.line, tab.column, false)
+}
+
+/** The view is leaving the screen: remember unsaved edits and the cursor. */
+private fun releaseTab(view: EditorView, tab: EditorTab) {
+    val state = view.tag as? ViewState ?: return
+    state.released = true
+    if (state.loaded) {
+        tab.line = view.getCursorLine()
+        tab.column = view.getCursorColumn()
+        tab.unsavedText = if (view.isModified()) view.getText() else null
+        tab.modified = tab.unsavedText != null
+    }
+    view.setOnModifiedChangeListener(null)
+    view.setSyntaxHighlighter(null)
+}
+
+// endregion
+
+@Composable
+private fun EditorTopBar(
+    title: String,
+    subtitle: String?,
+    modified: Boolean,
+    hasFile: Boolean,
+    canRun: Boolean,
+    menuOpen: Boolean,
+    wordWrap: Boolean,
+    onFiles: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSave: () -> Unit,
+    onRun: () -> Unit,
+    onMenu: (Boolean) -> Unit,
+    onGoto: () -> Unit,
+    onToggleWrap: () -> Unit,
+    onCloseTab: () -> Unit
+) {
+    val context = LocalContext.current
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onFiles) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = context.getString(R.string.editor_open_files))
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (modified) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                    }
+                }
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (hasFile) {
+                IconButton(onClick = onUndo) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = context.getString(R.string.editor_undo))
+                }
+                IconButton(onClick = onRedo) {
+                    Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = context.getString(R.string.editor_redo))
+                }
+                IconButton(onClick = onSave) {
+                    Icon(Icons.Rounded.Save, contentDescription = context.getString(R.string.editor_save))
+                }
+                if (canRun) {
+                    IconButton(onClick = onRun) {
+                        Icon(
+                            Icons.Rounded.PlayArrow,
+                            contentDescription = context.getString(R.string.editor_run),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = { onMenu(true) }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = context.getString(R.string.editor_more))
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
+                        DropdownMenuItem(
+                            text = { Text(context.getString(R.string.editor_goto_line)) },
+                            onClick = { onMenu(false); onGoto() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(context.getString(R.string.editor_word_wrap) + if (wordWrap) "  ✓" else "") },
+                            onClick = { onMenu(false); onToggleWrap() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(context.getString(R.string.editor_close_tab)) },
+                            onClick = { onMenu(false); onCloseTab() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TabStrip(
+    tabs: List<EditorTab>,
+    activeId: String?,
+    onSelect: (EditorTab) -> Unit,
+    onClose: (EditorTab) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    LazyRow(
+        Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(vertical = 4.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        items(tabs, key = { it.id }) { tab ->
+            val selected = tab.id == activeId
+            Surface(
+                onClick = { onSelect(tab) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) scheme.secondaryContainer else Color.Transparent,
+                contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant
+            ) {
+                Row(
+                    Modifier.height(36.dp).padding(start = 12.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        tab.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp)
+                    )
+                    if (tab.modified) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.primary))
+                    }
+                    IconButton(onClick = { onClose(tab) }, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = context.getString(R.string.editor_close_tab),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtraKeysBar(onKey: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(color = scheme.surfaceContainer) {
+        LazyRow(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(EXTRA_KEYS) { (label, text) ->
+                Box(
+                    Modifier
+                        .size(width = 42.dp, height = 40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(scheme.surfaceContainerHighest)
+                        .clickable { onKey(text) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, fontFamily = FontFamily.Monospace, fontSize = 17.sp, color = scheme.onSurface)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(hasContainer: Boolean, onBrowse: () -> Unit) {
+    val context = LocalContext.current
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            Icons.Rounded.Code,
+            contentDescription = null,
+            modifier = Modifier.size(56.dp),
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            context.getString(if (hasContainer) R.string.editor_no_file_title else R.string.editor_no_containers),
+            style = MaterialTheme.typography.titleMedium
+        )
+        if (hasContainer) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                context.getString(R.string.editor_no_file_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = onBrowse) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(context.getString(R.string.editor_browse))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FilesSheet(
+    containers: List<ContainerInstance>,
+    container: ContainerInstance,
+    dir: File,
+    onDirChange: (File) -> Unit,
+    onSelectContainer: (ContainerInstance) -> Unit,
+    onOpenFile: (File) -> Unit,
+    onDismiss: () -> Unit,
+    onMessage: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+    val rootfs = container.rootDir
+    var refresh by remember { mutableIntStateOf(0) }
+    var creating by remember { mutableStateOf<Boolean?>(null) } // true = file, false = folder
+    var containerMenu by remember { mutableStateOf(false) }
+
+    val entries by produceState<List<EditorFiles.Entry>?>(initialValue = null, dir, refresh) {
+        value = null
+        value = withContext(Dispatchers.IO) { EditorFiles.list(rootfs, dir) }
+    }
+    val atRoot by remember(dir, rootfs) { derivedStateOf { dir.absolutePath == rootfs.absolutePath } }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (containers.size > 1) {
+                        FilledTonalButton(onClick = { containerMenu = true }) { Text(container.name, maxLines = 1) }
+                        DropdownMenu(expanded = containerMenu, onDismissRequest = { containerMenu = false }) {
+                            containers.forEach { c ->
+                                DropdownMenuItem(
+                                    text = { Text(c.name) },
+                                    onClick = { containerMenu = false; onSelectContainer(c) }
+                                )
+                            }
+                        }
+                    } else {
+                        Text(container.name, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    }
+                }
+                IconButton(onClick = { creating = true }) {
+                    Icon(Icons.Rounded.NoteAdd, contentDescription = context.getString(R.string.editor_new_file))
+                }
+                IconButton(onClick = { creating = false }) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = context.getString(R.string.editor_new_folder))
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    enabled = !atRoot,
+                    onClick = { dir.parentFile?.let(onDirChange) }
+                ) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = context.getString(R.string.editor_up))
+                }
+                Text(
+                    EditorFiles.guestPath(rootfs, dir),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                )
+            }
+
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickDir("/", rootfs, onDirChange)
+                val homeDir = remember(rootfs, container.defaultUser) { EditorFiles.homeDir(rootfs, container.defaultUser) }
+                QuickDir("Home", homeDir, onDirChange)
+                QuickDir("/etc", File(rootfs, "etc"), onDirChange)
+                QuickDir("/usr", File(rootfs, "usr"), onDirChange)
+                QuickDir("/tmp", File(rootfs, "tmp"), onDirChange)
+            }
+            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
+
+            val list = entries
+            when {
+                list == null -> Box(Modifier.fillMaxWidth().padding(24.dp)) {
+                    Text("…", modifier = Modifier.align(Alignment.Center))
+                }
+                list.isEmpty() -> Text(
+                    context.getString(R.string.editor_empty_folder),
+                    modifier = Modifier.padding(24.dp),
+                    color = scheme.onSurfaceVariant
+                )
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(list, key = { it.name }) { entry ->
+                        ListItem(
+                            modifier = Modifier.clickable {
+                                if (entry.isDir) onDirChange(entry.file) else onOpenFile(entry.file)
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            leadingContent = {
+                                Icon(
+                                    if (entry.isDir) Icons.Rounded.Folder else Icons.Rounded.Description,
+                                    contentDescription = null,
+                                    tint = if (entry.isDir) scheme.primary else scheme.onSurfaceVariant
+                                )
+                            },
+                            headlineContent = {
+                                Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            },
+                            supportingContent = if (!entry.isDir || entry.isLink) {
+                                {
+                                    Text(
+                                        buildString {
+                                            if (!entry.isDir) append(EditorFiles.formatSize(entry.size))
+                                            if (entry.isLink) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("link")
+                                            }
+                                        }
+                                    )
+                                }
+                            } else null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    creating?.let { isFile ->
+        NameDialog(
+            title = context.getString(if (isFile) R.string.editor_new_file else R.string.editor_new_folder),
+            confirmLabel = context.getString(R.string.editor_create),
+            onConfirm = { name ->
+                creating = null
+                if (!EditorFiles.isValidName(name)) {
+                    onMessage(R.string.editor_invalid_name)
+                } else {
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            if (isFile) EditorFiles.createFile(dir, name) else EditorFiles.createFolder(dir, name)
+                        }
+                        val created = result.getOrNull()
+                        when {
+                            created == null -> onMessage(R.string.editor_create_failed)
+                            isFile -> onOpenFile(created)
+                            else -> {
+                                refresh++
+                                onDirChange(created)
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { creating = null }
+        )
+    }
+}
+
+@Composable
+private fun QuickDir(label: String, target: File, onDirChange: (File) -> Unit) {
+    FilledTonalButton(
+        onClick = { if (target.isDirectory) onDirChange(target) },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+        modifier = Modifier.height(34.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun NameDialog(
+    title: String,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+    label: String = "",
+    keyboardNumber: Boolean = false
+) {
+    val context = LocalContext.current
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                label = { Text(label.ifEmpty { context.getString(R.string.editor_name_hint) }) },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = if (keyboardNumber) {
+                        androidx.compose.ui.text.input.KeyboardType.Number
+                    } else {
+                        androidx.compose.ui.text.input.KeyboardType.Text
+                    }
+                )
+            )
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(text) }) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(context.getString(R.string.editor_cancel)) } }
+    )
+}

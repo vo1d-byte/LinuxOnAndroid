@@ -63,6 +63,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Lets the debug build install next to the original app.
+            applicationIdSuffix = ".editor"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -135,6 +139,7 @@ dependencies {
 
   // Core Android dependencies
   implementation(project(":x11"))
+  implementation(project(":editor"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)

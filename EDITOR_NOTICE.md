@@ -1,0 +1,13 @@
+# Built-in editor
+
+The `editor` and `piecetable` modules are imported from
+[lzhiyong/xedit-app](https://github.com/lzhiyong/xedit-app) (Apache License 2.0,
+commit `4e44db15ad503cf70e3cba846f3a832e18ce2e4d`). Their source files keep their
+original copyright and license headers. The Apache-2.0 license text is in
+`licenses/xedit-LICENSE-Apache-2.0.txt`.
+
+The rest of this project is GPL-2.0-or-later. Apache-2.0 code is compatible with
+GPL-3.0, so the combined work in this fork is distributed under GPL-3.0-or-later.
+Replace the `LICENSE` file with the GPL-3.0 text before publishing builds.
+
+The editor screen (`ui/screens/editor/`) is new code written for this fork.

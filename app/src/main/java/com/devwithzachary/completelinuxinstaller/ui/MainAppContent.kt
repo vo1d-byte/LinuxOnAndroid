@@ -3,6 +3,7 @@ package com.devwithzachary.completelinuxinstaller.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
@@ -25,6 +26,7 @@ import com.devwithzachary.completelinuxinstaller.ui.screens.container.ContainerD
 import com.devwithzachary.completelinuxinstaller.ui.screens.container.DeletingContainerScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.dashboard.DashboardScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.donate.DonateScreen
+import com.devwithzachary.completelinuxinstaller.ui.screens.editor.EditorScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.settings.SettingsScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.splash.SplashScreen
 import com.devwithzachary.completelinuxinstaller.ui.screens.terminal.TerminalScreen
@@ -52,6 +54,7 @@ enum class AppScreen(val titleRes: Int) {
     WIZARD(R.string.app_title),
     TERMINAL(R.string.nav_terminal),
     DESKTOP(R.string.nav_desktop),
+    EDITOR(R.string.nav_editor),
     SETTINGS(R.string.nav_settings),
     ABOUT(R.string.nav_about),
     WHATS_NEW(R.string.app_name),
@@ -133,6 +136,7 @@ fun MainAppContent(viewModel: MainViewModel) {
     } else {
         val isTerminal = currentScreen == AppScreen.TERMINAL
         val isDesktop = currentScreen == AppScreen.DESKTOP
+        val isEditor = currentScreen == AppScreen.EDITOR
         val isFullscreenScreen = currentScreen == AppScreen.WIZARD || currentScreen == AppScreen.WELCOME || currentScreen == AppScreen.WHATS_NEW || currentScreen == AppScreen.DONATE
 
         Box(
@@ -175,7 +179,7 @@ fun MainAppContent(viewModel: MainViewModel) {
             val isDockedImeVisible = isDockedImeActive(imeBottomPx, systemBottomPx)
             Scaffold(
                 containerColor = if (isDesktop && isDesktopRunning) MaterialTheme.colorScheme.surfaceContainerLowest else MaterialTheme.colorScheme.background,
-                contentWindowInsets = if (isTerminal || (isDesktop && isDesktopRunning)) {
+                contentWindowInsets = if (isTerminal || isEditor || (isDesktop && isDesktopRunning)) {
                     if (isDockedImeVisible) WindowInsets(0, 0, 0, 0)
                     else bottomSystemInsets
                 } else {
@@ -185,7 +189,7 @@ fun MainAppContent(viewModel: MainViewModel) {
                 },
                 bottomBar = {
                     if (windowSizeClass.isCompact && (isInstalled || splashDismissed) && !isFullscreenScreen &&
-                        !((currentScreen == AppScreen.TERMINAL || (currentScreen == AppScreen.DESKTOP && isDesktopRunning)) && isDockedImeVisible)) {
+                        !((currentScreen == AppScreen.TERMINAL || currentScreen == AppScreen.EDITOR || (currentScreen == AppScreen.DESKTOP && isDesktopRunning)) && isDockedImeVisible)) {
                         NavigationBar {
                             NavigationBarItem(
                                 selected = currentScreen == AppScreen.DASHBOARD,
@@ -211,6 +215,17 @@ fun MainAppContent(viewModel: MainViewModel) {
                                     )
                                 },
                                 label = { Text(stringResource(R.string.nav_terminal)) }
+                            )
+                            NavigationBarItem(
+                                selected = currentScreen == AppScreen.EDITOR,
+                                onClick = { currentScreen = AppScreen.EDITOR },
+                                icon = {
+                                    Icon(
+                                        Icons.Rounded.Code,
+                                        contentDescription = stringResource(R.string.nav_editor)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_editor)) }
                             )
                             NavigationBarItem(
                                 selected = currentScreen == AppScreen.DESKTOP,
@@ -311,6 +326,17 @@ fun MainAppContent(viewModel: MainViewModel) {
                                 label = { Text(stringResource(R.string.nav_terminal)) }
                             )
                             NavigationRailItem(
+                                selected = currentScreen == AppScreen.EDITOR,
+                                onClick = { currentScreen = AppScreen.EDITOR },
+                                icon = {
+                                    Icon(
+                                        Icons.Rounded.Code,
+                                        contentDescription = stringResource(R.string.nav_editor)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_editor)) }
+                            )
+                            NavigationRailItem(
                                 selected = currentScreen == AppScreen.DESKTOP,
                                 onClick = { currentScreen = AppScreen.DESKTOP },
                                 icon = {
@@ -343,7 +369,7 @@ fun MainAppContent(viewModel: MainViewModel) {
                         }
                     }
 
-                    val screenHandlesTopInsets = isTerminal ||
+                    val screenHandlesTopInsets = isTerminal || isEditor ||
                         (isDesktop && isDesktopRunning) ||
                         currentScreen == AppScreen.DASHBOARD ||
                         currentScreen == AppScreen.SETTINGS ||
@@ -597,6 +623,17 @@ fun MainAppContent(viewModel: MainViewModel) {
                             fontSizeSp = fontSize,
                             fontFamilyName = fontFamily,
                             isKeepScreenOnEnabled = isKeepScreenOnEnabled
+                        )
+                    }
+
+                    AppScreen.EDITOR -> {
+                        EditorScreen(
+                            containers = dashboardState.containers,
+                            defaultContainerId = dashboardState.defaultContainerId,
+                            onRunInTerminal = { command, containerId ->
+                                viewModel.sendTerminalCommand(command, containerId)
+                                currentScreen = AppScreen.TERMINAL
+                            }
                         )
                     }
 

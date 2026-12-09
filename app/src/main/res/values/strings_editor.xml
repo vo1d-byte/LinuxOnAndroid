@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_editor" translatable="false">Editor</string>
+    <string name="editor_open_files" translatable="false">Files</string>
+    <string name="editor_no_file_title" translatable="false">No file open</string>
+    <string name="editor_no_file_hint" translatable="false">Open a file from your container to start editing.</string>
+    <string name="editor_no_containers" translatable="false">No container yet. Create one from the Dashboard first.</string>
+    <string name="editor_browse" translatable="false">Browse files</string>
+    <string name="editor_new_file" translatable="false">New file</string>
+    <string name="editor_new_folder" translatable="false">New folder</string>
+    <string name="editor_name_hint" translatable="false">Name</string>
+    <string name="editor_create" translatable="false">Create</string>
+    <string name="editor_cancel" translatable="false">Cancel</string>
+    <string name="editor_save" translatable="false">Save</string>
+    <string name="editor_discard" translatable="false">Discard</string>
+    <string name="editor_run" translatable="false">Run in terminal</string>
+    <string name="editor_undo" translatable="false">Undo</string>
+    <string name="editor_redo" translatable="false">Redo</string>
+    <string name="editor_more" translatable="false">More</string>
+    <string name="editor_close_tab" translatable="false">Close tab</string>
+    <string name="editor_up" translatable="false">Parent folder</string>
+    <string name="editor_goto_line" translatable="false">Go to line</string>
+    <string name="editor_word_wrap" translatable="false">Word wrap</string>
+    <string name="editor_unsaved_title" translatable="false">Unsaved changes</string>
+    <string name="editor_unsaved_message" translatable="false">Save the changes to %1$s before closing?</string>
+    <string name="editor_saved" translatable="false">Saved</string>
+    <string name="editor_save_failed" translatable="false">Could not save: %1$s</string>
+    <string name="editor_open_failed" translatable="false">Could not open: %1$s</string>
+    <string name="editor_too_large" translatable="false">This file is too large to edit here (limit 16 MB).</string>
+    <string name="editor_binary" translatable="false">This looks like a binary file and cannot be edited as text.</string>
+    <string name="editor_no_run" translatable="false">No run command is known for this file type.</string>
+    <string name="editor_folder_unreadable" translatable="false">Cannot read this folder.</string>
+    <string name="editor_empty_folder" translatable="false">This folder is empty.</string>
+    <string name="editor_invalid_name" translatable="false">Invalid name.</string>
+    <string name="editor_create_failed" translatable="false">Could not create it.</string>
+</resources>
