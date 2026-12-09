@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Nothing to commit"
           else
-            git commit -m "Add built-in editor"
+            git commit -m "Update built-in editor"
             git push
           fi
 
@@ -73,20 +73,48 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload APK
+      - name: Upload debug APK
         if: steps.build.outputs.status == '0'
         uses: actions/upload-artifact@v4
         with:
           name: LinuxOnAndroid-editor-debug
           path: app/build/outputs/apk/debug/*.apk
 
-      - name: Upload build log
+      - name: Build optimized APK (faster, best effort)
+        id: optimized
+        if: steps.build.outputs.status == '0'
+        continue-on-error: true
+        run: |
+          set +e
+          ./gradlew :app:assembleOptimized -Poptimized=true --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee optimized.log
+          echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Optimized error summary
+        if: steps.build.outputs.status == '0' && steps.optimized.outputs.status != '0'
+        run: |
+          {
+            echo '### Optimized build errors'
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Execution failed|FAILED|R8" -A4 optimized.log | head -120
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload optimized APK
+        if: steps.optimized.outputs.status == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinuxOnAndroid-editor-optimized
+          path: app/build/outputs/apk/optimized/*.apk
+
+      - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
+          name: build-logs
+          path: |
+            build.log
+            optimized.log
 
-      - name: Fail if the build failed
+      - name: Fail if the debug build failed
         if: steps.build.outputs.status != '0'
         run: exit 1
