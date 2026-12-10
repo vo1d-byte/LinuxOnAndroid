@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -86,8 +87,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.devwithzachary.completelinuxinstaller.R
+import com.devwithzachary.completelinuxinstaller.engine.PRootEngine
 import com.devwithzachary.completelinuxinstaller.model.ContainerInstance
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import x.github.module.editor.view.EditorView
@@ -113,13 +116,17 @@ private data class EditorColors(
 /** Per-view bookkeeping, kept in the view's tag. */
 private class ViewState(var dark: Boolean) {
     var colors: EditorColors? = null
+    var lsp: LspBinding? = null
     @Volatile var released = false
     var loaded = false
 }
 
 private class LiveRef {
-    var view: EditorView? = null
+    var view: CodeEditorView? = null
 }
+
+/** Files bigger than this are not sent to a language server. */
+private const val LSP_MAX_BYTES = 400_000L
 
 private val EXTRA_KEYS = listOf(
     "⇥" to "\t", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]",
@@ -135,6 +142,8 @@ fun EditorScreen(
     containers: List<ContainerInstance>,
     defaultContainerId: String,
     onRunInTerminal: (command: String, containerId: String) -> Unit,
+    pRootEngine: PRootEngine,
+    onInstallPackage: (packageId: String, containerId: String) -> Unit,
     modifier: Modifier = Modifier,
     session: EditorSession = viewModel()
 ) {
@@ -234,13 +243,79 @@ fun EditorScreen(
     val active = session.activeTab
     val runnable = active != null && EditorRunner.canRun(active.file)
 
+    var toolTick by remember { mutableIntStateOf(0) }
+    var installing by remember { mutableStateOf(setOf<String>()) }
+    val missing by produceState(emptyList<ToolReq>(), active?.id, container?.id, session.lspEnabled, toolTick) {
+        val tab = active
+        val c = container
+        value = if (tab == null || c == null) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) { EditorTools.missing(c.rootDir, tab.name, session.lspEnabled) }
+        }
+    }
+    // while something installs, look again every few seconds
+    LaunchedEffect(installing, toolTick) {
+        if (installing.isNotEmpty()) {
+            delay(4000)
+            toolTick++
+        }
+    }
+    LaunchedEffect(missing) {
+        val still = installing.filter { id -> missing.any { it.recipeId == id } }.toSet()
+        if (still != installing) installing = still
+    }
+
+    fun bindLsp(view: CodeEditorView, tab: EditorTab) {
+        val state = view.tag as? ViewState ?: return
+        if (state.lsp != null || state.released || !state.loaded || !session.lspEnabled) return
+        if (EditorTools.lspRequirement(tab.name) == null) return
+        val c = containers.firstOrNull { it.id == tab.containerId } ?: return
+        scope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                EditorTools.missing(c.rootDir, tab.name, true).isEmpty() && tab.file.length() < LSP_MAX_BYTES
+            }
+            if (!ready || state.released || state.lsp != null || !session.lspEnabled) return@launch
+            val root = withContext(Dispatchers.IO) { LspSupport.projectRoot(c.rootDir, tab.file) }
+            val host = LspSupport.hostFor(session, pRootEngine, c, EditorFiles.guestPath(c.rootDir, root))
+            val uri = LspSupport.uriOf(EditorFiles.guestPath(c.rootDir, tab.file))
+            val binding = LspBinding(view, host, uri, "rust", session.hostScope)
+            state.lsp = binding
+            binding.attach()
+        }
+    }
+
+    // the server is turned on, or what it needs got installed
+    LaunchedEffect(session.lspEnabled, missing, session.activeId) {
+        val view = liveRef.view
+        val tab = session.activeTab
+        if (view != null && tab != null) {
+            if (session.lspEnabled) {
+                bindLsp(view, tab)
+            } else {
+                (view.tag as? ViewState)?.let { st ->
+                    st.lsp?.detach()
+                    st.lsp = null
+                }
+            }
+        }
+    }
+
     Box(modifier.fillMaxSize().background(scheme.surface)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
             EditorTopBar(
                 title = active?.name ?: context.getString(R.string.nav_editor),
-                subtitle = active?.let { tab ->
-                    container?.let { EditorFiles.guestPath(it.rootDir, tab.file) } ?: tab.file.absolutePath
-                } ?: container?.name,
+                subtitle = (
+                    active?.let { tab ->
+                        container?.let { EditorFiles.guestPath(it.rootDir, tab.file) } ?: tab.file.absolutePath
+                    } ?: container?.name
+                    )?.let { base ->
+                    if (session.lspEnabled && active != null && EditorTools.lspRequirement(active.name) != null) {
+                        base + "  ·  LSP " + session.lspStatus
+                    } else {
+                        base
+                    }
+                },
                 modified = active?.modified == true,
                 hasFile = active != null,
                 canRun = runnable,
@@ -256,8 +331,13 @@ fun EditorScreen(
                 onRun = {
                     val tab = session.activeTab ?: return@EditorTopBar
                     scope.launch {
-                        if (!saveTab(tab)) return@launch
                         val c = containers.firstOrNull { it.id == tab.containerId } ?: return@launch
+                        val lacking = withContext(Dispatchers.IO) { EditorTools.missing(c.rootDir, tab.name, false) }
+                        if (lacking.isNotEmpty()) {
+                            message(R.string.editor_tool_missing, lacking.first().title)
+                            return@launch
+                        }
+                        if (!saveTab(tab)) return@launch
                         val command = EditorRunner.commandFor(tab.file, c.rootDir)
                         if (command == null) message(R.string.editor_no_run) else onRunInTerminal(command, c.id)
                     }
@@ -265,7 +345,13 @@ fun EditorScreen(
                 onMenu = { menuOpen = it },
                 onGoto = { showGoto = true },
                 onToggleWrap = { session.wordWrap = !session.wordWrap },
-                onCloseTab = { session.activeTab?.let { requestClose(it) } }
+                onCloseTab = { session.activeTab?.let { requestClose(it) } },
+                showLsp = active != null && EditorTools.lspRequirement(active.name) != null,
+                lspOn = session.lspEnabled,
+                onToggleLsp = {
+                    session.lspEnabled = !session.lspEnabled
+                    if (!session.lspEnabled) session.lspStatus = ""
+                }
             )
 
             if (session.tabs.isNotEmpty()) {
@@ -276,6 +362,17 @@ fun EditorScreen(
                     onClose = { requestClose(it) }
                 )
             }
+            if (active != null && missing.isNotEmpty()) {
+                ToolInstallBar(
+                    missing = missing,
+                    installing = installing,
+                    onInstall = { req ->
+                        installing = installing + req.recipeId
+                        onInstallPackage(req.recipeId, active.containerId)
+                        toolTick++
+                    }
+                )
+            }
             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -284,12 +381,12 @@ fun EditorScreen(
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
-                                val view = EditorView(ctx)
+                                val view = CodeEditorView(ctx)
                                 view.tag = ViewState(editorColors.dark)
                                 configureView(view, editorColors, session.wordWrap)
                                 (view.tag as ViewState).colors = editorColors
                                 liveRef.view = view
-                                attachTab(view, active)
+                                attachTab(view, active) { loaded -> bindLsp(loaded, active) }
                                 view
                             },
                             update = { view ->
@@ -426,17 +523,17 @@ private fun installHighlighter(view: EditorView, tab: EditorTab, dark: Boolean) 
 }
 
 /** Fills a fresh view with the tab's text: the stashed edits, or the file read in the background. */
-private fun attachTab(view: EditorView, tab: EditorTab) {
+private fun attachTab(view: CodeEditorView, tab: EditorTab, onLoaded: (CodeEditorView) -> Unit) {
     val state = view.tag as ViewState
     val stash = tab.unsavedText
     if (stash != null) {
-        view.post { loadText(view, tab, stash, restoreModified = true) }
+        view.post { loadText(view, tab, stash, restoreModified = true, onLoaded = onLoaded) }
     } else {
         ioExecutor.execute {
             val result = EditorFiles.readText(tab.file)
             view.post {
                 val text = result.getOrNull()
-                if (text != null) loadText(view, tab, text, restoreModified = false)
+                if (text != null) loadText(view, tab, text, restoreModified = false, onLoaded = onLoaded)
             }
         }
     }
@@ -444,12 +541,18 @@ private fun attachTab(view: EditorView, tab: EditorTab) {
     state.loaded = false
 }
 
-private fun loadText(view: EditorView, tab: EditorTab, text: String, restoreModified: Boolean) {
+private fun loadText(
+    view: CodeEditorView,
+    tab: EditorTab,
+    text: String,
+    restoreModified: Boolean,
+    onLoaded: (CodeEditorView) -> Unit
+) {
     val state = view.tag as? ViewState ?: return
     if (state.released) return
     if (!view.setText(text)) {
         // the layout is being rebuilt: try again shortly
-        view.postDelayed({ loadText(view, tab, text, restoreModified) }, 50)
+        view.postDelayed({ loadText(view, tab, text, restoreModified, onLoaded) }, 50)
         return
     }
     state.loaded = true
@@ -462,10 +565,11 @@ private fun loadText(view: EditorView, tab: EditorTab, text: String, restoreModi
         tab.modified = false
     }
     if (tab.line > 1 || tab.column > 1) view.gotoLine(tab.line, tab.column, false)
+    onLoaded(view)
 }
 
 /** The view is leaving the screen: remember unsaved edits and the cursor. */
-private fun releaseTab(view: EditorView, tab: EditorTab) {
+private fun releaseTab(view: CodeEditorView, tab: EditorTab) {
     val state = view.tag as? ViewState ?: return
     state.released = true
     if (state.loaded) {
@@ -474,6 +578,8 @@ private fun releaseTab(view: EditorView, tab: EditorTab) {
         tab.unsavedText = if (view.isModified()) view.getText() else null
         tab.modified = tab.unsavedText != null
     }
+    state.lsp?.detach()
+    state.lsp = null
     view.setOnModifiedChangeListener(null)
     view.setSyntaxHighlighter(null)
 }
@@ -497,7 +603,10 @@ private fun EditorTopBar(
     onMenu: (Boolean) -> Unit,
     onGoto: () -> Unit,
     onToggleWrap: () -> Unit,
-    onCloseTab: () -> Unit
+    onCloseTab: () -> Unit,
+    showLsp: Boolean,
+    lspOn: Boolean,
+    onToggleLsp: () -> Unit
 ) {
     val context = LocalContext.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -564,6 +673,12 @@ private fun EditorTopBar(
                             text = { Text(context.getString(R.string.editor_word_wrap) + if (wordWrap) "  ✓" else "") },
                             onClick = { onMenu(false); onToggleWrap() }
                         )
+                        if (showLsp) {
+                            DropdownMenuItem(
+                                text = { Text(context.getString(R.string.editor_lsp) + if (lspOn) "  ✓" else "") },
+                                onClick = { onMenu(false); onToggleLsp() }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(context.getString(R.string.editor_close_tab)) },
                             onClick = { onMenu(false); onCloseTab() }
@@ -645,6 +760,39 @@ private fun ExtraKeysBar(onKey: (String) -> Unit) {
                     contentAlignment = Alignment.Center
                 ) {
                     Text(label, fontFamily = FontFamily.Monospace, fontSize = 17.sp, color = scheme.onSurface)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolInstallBar(missing: List<ToolReq>, installing: Set<String>, onInstall: (ToolReq) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    Surface(color = scheme.tertiaryContainer, contentColor = scheme.onTertiaryContainer) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            missing.forEach { req ->
+                val busy = req.recipeId in installing
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        context.getString(
+                            if (busy) R.string.editor_tool_installing else R.string.editor_tool_missing,
+                            req.title
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!busy) {
+                        TextButton(onClick = { onInstall(req) }) {
+                            Text(context.getString(R.string.editor_tool_install))
+                        }
+                    }
                 }
             }
         }

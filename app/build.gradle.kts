@@ -163,6 +163,7 @@ dependencies {
   // Core Android dependencies
   implementation(project(":x11"))
   implementation(project(":editor"))
+  implementation(project(":lsp"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)

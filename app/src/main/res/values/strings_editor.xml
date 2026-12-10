@@ -33,4 +33,8 @@
     <string name="editor_empty_folder" translatable="false">This folder is empty.</string>
     <string name="editor_invalid_name" translatable="false">Invalid name.</string>
     <string name="editor_create_failed" translatable="false">Could not create it.</string>
+    <string name="editor_tool_missing" translatable="false">%1$s is not installed.</string>
+    <string name="editor_tool_installing" translatable="false">Installing %1$s… (progress is in the Software tab)</string>
+    <string name="editor_tool_install" translatable="false">Install</string>
+    <string name="editor_lsp" translatable="false">Language server (Rust)</string>
 </resources>

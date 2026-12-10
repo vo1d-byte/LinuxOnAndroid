@@ -46,6 +46,7 @@ object SoftwareRecipeCatalog {
         CCppDevRecipe,
         GoDevRecipe,
         RustDevRecipe,
+        RustAnalyzerRecipe,
         PhpDevRecipe,
         RubyDevRecipe,
         VscodeDesktopRecipe,

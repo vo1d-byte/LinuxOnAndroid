@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import java.io.File
 
 /** One open file. The text itself lives in the editor view while it is on screen. */
@@ -25,6 +27,12 @@ class EditorSession : ViewModel() {
     var currentDir by mutableStateOf<File?>(null)
     var activeId by mutableStateOf<String?>(null)
     var wordWrap by mutableStateOf(false)
+
+    /** The language server (rust-analyzer) is off until the user turns it on: it is heavy. */
+    var lspEnabled by mutableStateOf(false)
+    var lspStatus by mutableStateOf("")
+    val lspHosts = HashMap<String, LspHost>()
+    val hostScope: CoroutineScope get() = viewModelScope
     val tabs = mutableStateListOf<EditorTab>()
 
     val activeTab: EditorTab? get() = tabs.firstOrNull { it.id == activeId }
@@ -36,6 +44,11 @@ class EditorSession : ViewModel() {
     fun add(tab: EditorTab) {
         tabs.add(tab)
         activeId = tab.id
+    }
+
+    override fun onCleared() {
+        lspHosts.values.forEach { it.close() }
+        lspHosts.clear()
     }
 
     fun close(tab: EditorTab) {

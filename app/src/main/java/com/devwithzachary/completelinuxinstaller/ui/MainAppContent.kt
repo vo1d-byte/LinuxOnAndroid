@@ -605,6 +605,10 @@ fun MainAppContent(viewModel: MainViewModel) {
                             onRunInTerminal = { command, containerId ->
                                 viewModel.sendTerminalCommand(command, containerId)
                                 currentScreen = AppScreen.TERMINAL
+                            },
+                            pRootEngine = viewModel.pRootEngine,
+                            onInstallPackage = { packageId, containerId ->
+                                viewModel.installSoftwarePackage(packageId, containerId)
                             }
                         )
                     }

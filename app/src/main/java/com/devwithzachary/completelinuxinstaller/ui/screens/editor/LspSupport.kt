@@ -1,0 +1,375 @@
+package com.devwithzachary.completelinuxinstaller.ui.screens.editor
+
+import android.content.Context
+import android.util.Log
+import com.devwithzachary.completelinuxinstaller.engine.PRootConfig
+import com.devwithzachary.completelinuxinstaller.engine.PRootEngine
+import com.devwithzachary.completelinuxinstaller.model.ContainerInstance
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import x.github.module.editor.model.EditorDocument
+import x.github.module.editor.view.CompletionWindow
+import x.github.module.editor.view.EditorView
+import x.github.module.lsp.CompletionKind
+import x.github.module.lsp.CompletionRanker
+import x.github.module.lsp.CompletionResult
+import x.github.module.lsp.LanguageServerConnection
+import x.github.module.lsp.LspClient
+import x.github.module.lsp.LspClientConfig
+import x.github.module.lsp.LspClientListener
+import x.github.module.lsp.LspCompletionItem
+import x.github.module.lsp.LspDiagnostic
+import x.github.module.lsp.LspDocument
+import x.github.module.lsp.MessageKind
+import x.github.module.lsp.ProcessConnection
+import x.github.module.lsp.TextChange
+import x.github.module.lsp.TextPosition
+import x.github.module.lsp.TextRange
+import x.github.module.piecetable.common.Range
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+
+/** An [EditorView] that also tells a listener about every edit (what the language server follows). */
+class CodeEditorView(context: Context) : EditorView(context) {
+
+    var onEdits: ((List<EditorDocument.AppliedChange>) -> Unit)? = null
+
+    override fun afterTextChanged(
+        changes: List<EditorDocument.AppliedChange>,
+        lastLineNumber: Int,
+        lastColumn: Int
+    ) {
+        super.afterTextChanged(changes, lastLineNumber, lastColumn)
+        onEdits?.invoke(changes)
+    }
+}
+
+/**
+ * One language server process running inside a container, started on first use and
+ * shared by every file of the same project.
+ */
+class LspHost(
+    val key: String,
+    private val scope: CoroutineScope,
+    private val connection: LanguageServerConnection,
+    rootUri: String,
+    private val onStatus: (String) -> Unit
+) {
+    /** One thread: the messages to the server go out in the order they were made. */
+    val serial = Executors.newSingleThreadExecutor { r -> Thread(r, "lsp-serial").apply { isDaemon = true } }
+        .asCoroutineDispatcher()
+
+    private val clientDeferred: Deferred<LspClient?> = scope.async(serial) {
+        onStatus("starting…")
+        try {
+            val listener = object : LspClientListener {
+                override fun onLogMessage(kind: MessageKind, message: String) {
+                    Log.d(TAG, "[$kind] $message")
+                }
+
+                override fun onStateChanged(state: LspClient.State) {
+                    when (state) {
+                        is LspClient.State.Running -> onStatus("ready")
+                        is LspClient.State.Failed -> onStatus("failed")
+                        LspClient.State.Stopped -> onStatus("stopped")
+                        else -> {}
+                    }
+                }
+            }
+            val config = LspClientConfig(
+                rootUri = rootUri,
+                snippetSupport = false,
+                requestTimeoutMillis = 30_000,
+                initializeTimeoutMillis = 240_000
+            )
+            val client = LspClient(connection, config, listener)
+            client.start()
+            onStatus("ready")
+            client
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "language server failed", e)
+            onStatus("failed: " + (e.message ?: e.javaClass.simpleName).take(120))
+            runCatching { connection.close() }
+            null
+        }
+    }
+
+    suspend fun client(): LspClient? = clientDeferred.await()
+
+    fun close() {
+        // not in [scope]: it is cancelled already when the view model that owns it is cleared
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val client = runCatching { clientDeferred.await() }.getOrNull()
+            runCatching { withTimeout(1_500) { client?.shutdown() } }
+            runCatching { connection.close() }
+            serial.close()
+        }
+    }
+
+    private companion object {
+        const val TAG = "EditorLsp"
+    }
+}
+
+/** The language server of one open file, tied to the [CodeEditorView] showing it. */
+class LspBinding(
+    private val view: CodeEditorView,
+    private val host: LspHost,
+    private val uri: String,
+    private val languageId: String,
+    private val hostScope: CoroutineScope
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var document: LspDocument? = null
+    private var triggers: Set<String> = emptySet()
+    private var completionJob: Job? = null
+    private var syncJob: Job? = null
+    private var suppress = false
+
+    @Volatile
+    private var closed = false
+
+    fun attach() {
+        view.onEdits = { changes -> onEdits(changes) }
+        scope.launch {
+            val client = host.client() ?: return@launch
+            if (closed) return@launch
+            val text = view.getText()
+            val opened = try {
+                withContext(host.serial) { client.open(uri, languageId, text) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "open failed", e)
+                return@launch
+            }
+            if (closed) {
+                hostScope.launch(host.serial) { runCatching { opened.close() } }
+                return@launch
+            }
+            document = opened
+            triggers = client.features?.completionTriggers.orEmpty()
+            // the text may have changed while the document was opening
+            scheduleSync(0)
+            client.diagnostics.collect { all -> showDiagnostics(all[uri].orEmpty()) }
+        }
+    }
+
+    fun detach() {
+        if (closed) return
+        closed = true
+        view.onEdits = null
+        completionJob?.cancel()
+        syncJob?.cancel()
+        view.setDiagnostics(emptyList())
+        view.dismissCompletions()
+        val doc = document
+        document = null
+        scope.cancel()
+        if (doc != null) hostScope.launch(host.serial) { runCatching { doc.close() } }
+    }
+
+    private fun onEdits(changes: List<EditorDocument.AppliedChange>) {
+        if (closed) return
+        scheduleSync(350)
+        if (suppress) return
+        val change = changes.singleOrNull()
+        if (change == null || change.insertedTextLength == 0 || change.insertedTextLength > 64) {
+            view.dismissCompletions()
+            return
+        }
+        val line = view.getCursorLine()
+        val column = view.getCursorColumn()
+        val lineText = view.getTextBuffer().getLineContent(line)
+        val before = lineText.substring(0, (column - 1).coerceIn(0, lineText.length))
+        val last = before.lastOrNull()
+        when {
+            last == null -> view.dismissCompletions()
+            before.endsWith("::") && ":" in triggers -> requestCompletion(":")
+            last == '.' && "." in triggers -> requestCompletion(".")
+            CompletionRanker.isWordChar(last) -> requestCompletion(null)
+            else -> view.dismissCompletions()
+        }
+    }
+
+    private fun scheduleSync(delayMillis: Long) {
+        syncJob?.cancel()
+        syncJob = scope.launch {
+            if (delayMillis > 0) delay(delayMillis)
+            val doc = document ?: return@launch
+            val text = view.getText()
+            withContext(host.serial) {
+                runCatching { doc.change(TextChange.full(text)) { text } }
+            }
+        }
+    }
+
+    private fun requestCompletion(trigger: String?) {
+        val doc = document ?: return
+        completionJob?.cancel()
+        val line = view.getCursorLine()
+        val column = view.getCursorColumn()
+        completionJob = scope.launch {
+            delay(60)
+            if (view.getCursorLine() != line || view.getCursorColumn() != column) return@launch
+            val text = view.getText()
+            val result = try {
+                withContext(host.serial) {
+                    // the server must have the text the cursor is in
+                    doc.change(TextChange.full(text)) { text }
+                    doc.completion(TextPosition.fromOneBased(line, column), trigger)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            if (closed || view.getCursorLine() != line || view.getCursorColumn() != column) return@launch
+            showCompletions(result, line, column)
+        }
+    }
+
+    private fun showCompletions(result: CompletionResult, line: Int, column: Int) {
+        val lineText = view.getTextBuffer().getLineContent(line)
+        val prefix = CompletionRanker.prefixAt(lineText, column - 1)
+        val ranked = CompletionRanker.rank(result.items, prefix).take(60)
+        if (ranked.isEmpty()) {
+            view.dismissCompletions()
+            return
+        }
+        val items = ranked.map { item ->
+            val (badge, color) = badgeOf(item.kind)
+            CompletionWindow.Item(
+                label = item.label,
+                detail = listOfNotNull(item.labelDetail, item.detail).joinToString(" ").ifEmpty { null },
+                kind = badge,
+                kindColor = color,
+                matchLength = prefix.length,
+                tag = item
+            )
+        }
+        view.showCompletions(items) { picked ->
+            (picked.tag as? LspCompletionItem)?.let { apply(it) }
+        }
+    }
+
+    private fun apply(item: LspCompletionItem) {
+        val line = view.getCursorLine()
+        val column = view.getCursorColumn()
+        val lineText = view.getTextBuffer().getLineContent(line)
+        val prefix = CompletionRanker.prefixAt(lineText, column - 1)
+        val text = item.edit?.newText ?: item.insertText
+        suppress = true
+        try {
+            view.applyCompletion(EditorView.CompletionEdit(Range(line, column - prefix.length, line, column), text))
+        } finally {
+            view.post { suppress = false }
+        }
+        scheduleSync(150)
+    }
+
+    private fun showDiagnostics(list: List<LspDiagnostic>) {
+        if (closed) return
+        view.setDiagnostics(
+            list.map { d ->
+                EditorView.Diagnostic(
+                    editorRange(d.range),
+                    d.severity.ordinal + 1,
+                    listOfNotNull(d.message, d.source?.let { "($it)" }).joinToString(" ")
+                )
+            }
+        )
+    }
+
+    private fun editorRange(range: TextRange): Range {
+        val (startLine, startColumn) = range.start.toOneBased()
+        val (endLine, endColumn) = range.end.toOneBased()
+        return Range(startLine, startColumn, endLine, endColumn)
+    }
+
+    private fun badgeOf(kind: CompletionKind?): Pair<String, Int> = when (kind) {
+        CompletionKind.METHOD, CompletionKind.FUNCTION, CompletionKind.CONSTRUCTOR -> "ƒ" to 0xFFDCDCAA.toInt()
+        CompletionKind.FIELD, CompletionKind.PROPERTY -> "p" to 0xFF9CDCFE.toInt()
+        CompletionKind.VARIABLE -> "v" to 0xFF9CDCFE.toInt()
+        CompletionKind.CLASS, CompletionKind.STRUCT -> "S" to 0xFF4EC9B0.toInt()
+        CompletionKind.INTERFACE -> "T" to 0xFF4EC9B0.toInt()
+        CompletionKind.ENUM, CompletionKind.ENUM_MEMBER -> "E" to 0xFFB5CEA8.toInt()
+        CompletionKind.MODULE -> "M" to 0xFFC586C0.toInt()
+        CompletionKind.KEYWORD -> "k" to 0xFF569CD6.toInt()
+        CompletionKind.CONSTANT -> "C" to 0xFFB5CEA8.toInt()
+        CompletionKind.SNIPPET -> "s" to 0xFFCE9178.toInt()
+        else -> "·" to 0xFF9E9E9E.toInt()
+    }
+
+    private companion object {
+        const val TAG = "EditorLsp"
+    }
+}
+
+/** Starting rust-analyzer in a container and finding the project a file belongs to. */
+object LspSupport {
+
+    /** The Cargo project the file is in, or else the folder of the file (a file on its own). */
+    fun projectRoot(rootfs: File, file: File): File =
+        EditorRunner.cargoRoot(rootfs, file) ?: file.parentFile ?: rootfs
+
+    fun uriOf(guestPath: String): String =
+        "file://" + guestPath.split('/').joinToString("/") { part ->
+            URLEncoder.encode(part, "UTF-8").replace("+", "%20")
+        }
+
+    fun connectionFor(
+        engine: PRootEngine,
+        container: ContainerInstance,
+        guestRoot: String
+    ): LanguageServerConnection {
+        val rootfs = container.rootDir
+        val script = "export HOME=/root; " +
+            "export PATH=/root/.cargo/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; " +
+            "cd ${EditorFiles.shellQuote(guestRoot)} 2>/dev/null || cd /root; " +
+            "exec rust-analyzer"
+        val command = engine.buildPRootCommand(
+            config = PRootConfig(rootfsDir = rootfs, tmpDir = engine.tmpDir),
+            command = listOf("/bin/sh", "-c", script)
+        )
+        val environment = HashMap(engine.getEnvironmentVariables(targetRootfs = rootfs)).apply {
+            put("PROOT_FORCE_SETID", "1")
+            put("PROOT_LINK2SYMLINK", "1")
+            put("TMPDIR", "/tmp")
+        }
+        return ProcessConnection(command, rootfs, environment)
+    }
+
+    /** The server of [guestRoot] in [container]: the one already running, or a new one. */
+    fun hostFor(
+        session: EditorSession,
+        engine: PRootEngine,
+        container: ContainerInstance,
+        guestRoot: String
+    ): LspHost {
+        val key = "${container.id}|$guestRoot|rust"
+        return session.lspHosts.getOrPut(key) {
+            LspHost(
+                key = key,
+                scope = session.hostScope,
+                connection = connectionFor(engine, container, guestRoot),
+                rootUri = uriOf(guestRoot),
+                onStatus = { session.lspStatus = it }
+            )
+        }
+    }
+}
