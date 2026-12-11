@@ -319,7 +319,8 @@ fun EditorScreen(
                     } ?: container?.name
                     )?.let { base ->
                     if (session.lspEnabled && active != null && EditorTools.lspRequirement(active.name) != null) {
-                        base + "  ·  LSP " + session.lspStatus
+                        // the status first: a long path is cut at its end
+                        "LSP " + session.lspStatus + "  ·  " + base
                     } else {
                         base
                     }
@@ -551,7 +552,8 @@ private fun installHighlighter(view: EditorView, tab: EditorTab, dark: Boolean) 
     if (lang == null) {
         view.setSyntaxHighlighter(null)
     } else {
-        view.setSyntaxHighlighter(SimpleHighlighter(lang, if (dark) HighlightPalette.DARK else HighlightPalette.LIGHT))
+        val palette = if (dark) HighlightPalette.DARK else HighlightPalette.LIGHT
+        view.setSyntaxHighlighter(Highlighters.create(view.context, lang, palette))
     }
 }
 

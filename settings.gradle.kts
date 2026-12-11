@@ -43,3 +43,7 @@ include(":x11")
 include(":editor")
 include(":piecetable")
 include(":lsp")
+// tree-sitter highlighting: only in a build asked for it (-Ptreesitter=true)
+if (providers.gradleProperty("treesitter").isPresent) {
+    include(":treesitter")
+}

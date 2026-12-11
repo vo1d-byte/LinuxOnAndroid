@@ -22,3 +22,12 @@ The editor screen (`ui/screens/editor/`) is new code written for this fork.
 `app/editor-test.p12` is a throwaway key (password `android`) used only to sign test
 builds of this fork, so that a new build can update the installed one. Do not use it
 for anything you publish: generate your own release key for that.
+
+## tree-sitter
+
+The `treesitter` module (Kotlin/JNI bindings, from xedit-app, Apache-2.0 with tree-sitter's
+MIT license in `treesitter/LICENSE-kotlin-tree-sitter`) is built only in a build asked for
+it (`-Ptreesitter=true`). It builds the C library of [tree-sitter](https://github.com/tree-sitter/tree-sitter)
+(MIT, tag v0.27.1, fetched at build time), and CI compiles the
+[Rust grammar](https://github.com/tree-sitter/tree-sitter-rust) (MIT, tag v0.24.2) and its
+highlight query into the APK. The code in `treesitter/.../glue/` is new.

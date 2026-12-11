@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import x.github.module.editor.model.EditorDocument
 import x.github.module.editor.view.CompletionWindow
 import x.github.module.editor.view.EditorView
@@ -294,7 +295,23 @@ class LspBinding(
             )
         }
         view.showCompletions(items) { picked ->
-            (picked.tag as? LspCompletionItem)?.let { apply(it) }
+            (picked.tag as? LspCompletionItem)?.let { pick(it) }
+        }
+    }
+
+    /** Asks the server for what the item still lacks (the `use` of an auto-import), then puts it in. */
+    private fun pick(item: LspCompletionItem) {
+        completionJob?.cancel()
+        scope.launch {
+            var complete = item
+            val client = host.client()
+            if (client != null && client.features?.completionResolve == true && item.additionalEdits.isEmpty()) {
+                val resolved = withTimeoutOrNull(1_500) {
+                    runCatching { withContext(host.serial) { client.resolve(item) } }.getOrNull()
+                }
+                if (resolved != null) complete = resolved
+            }
+            if (!closed) apply(complete)
         }
     }
 
@@ -304,9 +321,24 @@ class LspBinding(
         val lineText = view.getTextBuffer().getLineContent(line)
         val prefix = CompletionRanker.prefixAt(lineText, column - 1)
         val text = item.edit?.newText ?: item.insertText
+        // the server's range, reaching to the cursor (the user may have typed on since)
+        val range = item.edit?.range?.let { r ->
+            val start = r.start.toOneBased()
+            val end = r.end.toOneBased()
+            if (end.first == line && end.second < column) {
+                Range(start.first, start.second, line, column)
+            } else {
+                Range(start.first, start.second, end.first, end.second)
+            }
+        } ?: Range(line, column - prefix.length, line, column)
+        val additional = item.additionalEdits.map { edit ->
+            val start = edit.range.start.toOneBased()
+            val end = edit.range.end.toOneBased()
+            Range(start.first, start.second, end.first, end.second) to edit.newText
+        }
         suppress = true
         try {
-            view.applyCompletion(EditorView.CompletionEdit(Range(line, column - prefix.length, line, column), text))
+            view.applyCompletion(EditorView.CompletionEdit(range, text, additionalEdits = additional))
         } finally {
             view.post { suppress = false }
         }
