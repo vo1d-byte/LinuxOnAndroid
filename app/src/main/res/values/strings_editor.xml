@@ -37,4 +37,7 @@
     <string name="editor_tool_installing" translatable="false">Installing %1$s… (progress is in the Software tab)</string>
     <string name="editor_tool_install" translatable="false">Install</string>
     <string name="editor_lsp" translatable="false">Language server (Rust)</string>
+    <string name="editor_lsp_log" translatable="false">Language server log</string>
+    <string name="editor_copy" translatable="false">Copy</string>
+    <string name="editor_close" translatable="false">Close</string>
 </resources>

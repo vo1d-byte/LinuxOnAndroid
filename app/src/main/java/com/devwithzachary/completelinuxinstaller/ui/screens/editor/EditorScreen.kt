@@ -1,5 +1,8 @@
 package com.devwithzachary.completelinuxinstaller.ui.screens.editor
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Typeface
 import android.util.TypedValue
 import androidx.compose.foundation.background
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +29,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
@@ -185,6 +191,7 @@ fun EditorScreen(
     var showFiles by rememberSaveable { mutableStateOf(false) }
     var showGoto by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var showLspLog by remember { mutableStateOf(false) }
     var pendingClose by remember { mutableStateOf<EditorTab?>(null) }
 
     fun message(id: Int, vararg args: Any) {
@@ -277,7 +284,8 @@ fun EditorScreen(
             }
             if (!ready || state.released || state.lsp != null || !session.lspEnabled) return@launch
             val root = withContext(Dispatchers.IO) { LspSupport.projectRoot(c.rootDir, tab.file) }
-            val host = LspSupport.hostFor(session, pRootEngine, c, EditorFiles.guestPath(c.rootDir, root))
+            val options = withContext(Dispatchers.IO) { LspSupport.initOptions(c.rootDir, tab.file) }
+            val host = LspSupport.hostFor(session, pRootEngine, c, EditorFiles.guestPath(c.rootDir, root), options)
             val uri = LspSupport.uriOf(EditorFiles.guestPath(c.rootDir, tab.file))
             val binding = LspBinding(view, host, uri, "rust", session.hostScope)
             state.lsp = binding
@@ -351,7 +359,8 @@ fun EditorScreen(
                 onToggleLsp = {
                     session.lspEnabled = !session.lspEnabled
                     if (!session.lspEnabled) session.lspStatus = ""
-                }
+                },
+                onShowLspLog = { showLspLog = true }
             )
 
             if (session.tabs.isNotEmpty()) {
@@ -470,6 +479,30 @@ fun EditorScreen(
                         closeNow(tab)
                     }) { Text(context.getString(R.string.editor_discard)) }
                 }
+            }
+        )
+    }
+
+    if (showLspLog) {
+        val logText = session.lspLog.text().ifEmpty { "(empty)" }
+        AlertDialog(
+            onDismissRequest = { showLspLog = false },
+            title = { Text(context.getString(R.string.editor_lsp_log)) },
+            text = {
+                Box(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Text(logText, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("language server log", logText))
+                }) { Text(context.getString(R.string.editor_copy)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLspLog = false }) { Text(context.getString(R.string.editor_close)) }
             }
         )
     }
@@ -606,7 +639,8 @@ private fun EditorTopBar(
     onCloseTab: () -> Unit,
     showLsp: Boolean,
     lspOn: Boolean,
-    onToggleLsp: () -> Unit
+    onToggleLsp: () -> Unit,
+    onShowLspLog: () -> Unit
 ) {
     val context = LocalContext.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -677,6 +711,10 @@ private fun EditorTopBar(
                             DropdownMenuItem(
                                 text = { Text(context.getString(R.string.editor_lsp) + if (lspOn) "  ✓" else "") },
                                 onClick = { onMenu(false); onToggleLsp() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(context.getString(R.string.editor_lsp_log)) },
+                                onClick = { onMenu(false); onShowLspLog() }
                             )
                         }
                         DropdownMenuItem(

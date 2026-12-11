@@ -56,6 +56,25 @@ class CodeEditorView(context: Context) : EditorView(context) {
     }
 }
 
+/** The last lines the language server and this client said: shown in the "log" dialog. */
+class LspLog {
+    private val lines = ArrayList<String>()
+
+    @Synchronized
+    fun add(line: String) {
+        lines.add(line)
+        if (lines.size > 400) lines.removeAt(0)
+    }
+
+    @Synchronized
+    fun clear() {
+        lines.clear()
+    }
+
+    @Synchronized
+    fun text(): String = lines.joinToString("\n")
+}
+
 /**
  * One language server process running inside a container, started on first use and
  * shared by every file of the same project.
@@ -65,6 +84,8 @@ class LspHost(
     private val scope: CoroutineScope,
     private val connection: LanguageServerConnection,
     rootUri: String,
+    initializationOptions: Any?,
+    val log: LspLog,
     private val onStatus: (String) -> Unit
 ) {
     /** One thread: the messages to the server go out in the order they were made. */
@@ -77,9 +98,15 @@ class LspHost(
             val listener = object : LspClientListener {
                 override fun onLogMessage(kind: MessageKind, message: String) {
                     Log.d(TAG, "[$kind] $message")
+                    log.add("[$kind] $message")
+                }
+
+                override fun onShowMessage(kind: MessageKind, message: String) {
+                    log.add("show [$kind] $message")
                 }
 
                 override fun onStateChanged(state: LspClient.State) {
+                    log.add("state: $state".take(300))
                     when (state) {
                         is LspClient.State.Running -> onStatus("ready")
                         is LspClient.State.Failed -> onStatus("failed")
@@ -90,6 +117,7 @@ class LspHost(
             }
             val config = LspClientConfig(
                 rootUri = rootUri,
+                initializationOptions = initializationOptions,
                 snippetSupport = false,
                 requestTimeoutMillis = 30_000,
                 initializeTimeoutMillis = 240_000
@@ -102,6 +130,7 @@ class LspHost(
             throw e
         } catch (e: Throwable) {
             Log.w(TAG, "language server failed", e)
+            log.add("ERROR: " + e.stackTraceToString().take(1500))
             onStatus("failed: " + (e.message ?: e.javaClass.simpleName).take(120))
             runCatching { connection.close() }
             null
@@ -155,6 +184,7 @@ class LspBinding(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "open failed", e)
+                host.log.add("open failed: " + (e.message ?: e.javaClass.simpleName))
                 return@launch
             }
             if (closed) {
@@ -236,6 +266,7 @@ class LspBinding(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                host.log.add("completion failed: " + (e.message ?: e.javaClass.simpleName))
                 return@launch
             }
             if (closed || view.getCursorLine() != line || view.getCursorColumn() != column) return@launch
@@ -332,10 +363,23 @@ object LspSupport {
             URLEncoder.encode(part, "UTF-8").replace("+", "%20")
         }
 
+    /**
+     * What rust-analyzer needs to look at a file that is in no Cargo project: it is told
+     * about the lone `.rs` files of the folder (a detached file), or it finds nothing.
+     */
+    fun initOptions(rootfs: File, file: File): Any? {
+        if (EditorRunner.cargoRoot(rootfs, file) != null) return null
+        val dir = file.parentFile ?: return null
+        val others = dir.listFiles { f -> f.isFile && f.name.endsWith(".rs") }?.take(30).orEmpty()
+        val paths = (others + file).map { EditorFiles.guestPath(rootfs, it) }.distinct()
+        return mapOf("detachedFiles" to paths)
+    }
+
     fun connectionFor(
         engine: PRootEngine,
         container: ContainerInstance,
-        guestRoot: String
+        guestRoot: String,
+        log: LspLog
     ): LanguageServerConnection {
         val rootfs = container.rootDir
         val script = "export HOME=/root; " +
@@ -351,7 +395,8 @@ object LspSupport {
             put("PROOT_LINK2SYMLINK", "1")
             put("TMPDIR", "/tmp")
         }
-        return ProcessConnection(command, rootfs, environment)
+        log.add("start: " + command.joinToString(" ").take(400))
+        return ProcessConnection(command, rootfs, environment) { line -> log.add("stderr: $line") }
     }
 
     /** The server of [guestRoot] in [container]: the one already running, or a new one. */
@@ -359,15 +404,19 @@ object LspSupport {
         session: EditorSession,
         engine: PRootEngine,
         container: ContainerInstance,
-        guestRoot: String
+        guestRoot: String,
+        initOptions: Any?
     ): LspHost {
         val key = "${container.id}|$guestRoot|rust"
         return session.lspHosts.getOrPut(key) {
+            session.lspLog.clear()
             LspHost(
                 key = key,
                 scope = session.hostScope,
-                connection = connectionFor(engine, container, guestRoot),
+                connection = connectionFor(engine, container, guestRoot, session.lspLog),
                 rootUri = uriOf(guestRoot),
+                initializationOptions = initOptions,
+                log = session.lspLog,
                 onStatus = { session.lspStatus = it }
             )
         }

@@ -71,6 +71,30 @@ class SimpleHighlighter(
         const val MAX_CATCH_UP_LINES = 60_000
     }
 
+    private val isRust = lang.name == "Rust"
+
+    // the word after one of these is a name being defined: colored as a function or a type
+    private val functionDefs: Set<String> = when (lang.name) {
+        "Rust" -> setOf("fn")
+        "Python", "Ruby" -> setOf("def")
+        "Kotlin" -> setOf("fun")
+        "Go" -> setOf("func")
+        "JavaScript", "TypeScript", "PHP" -> setOf("function")
+        else -> emptySet()
+    }
+    private val typeDefs: Set<String> = when (lang.name) {
+        "Rust" -> setOf("struct", "enum", "trait", "type", "union", "mod")
+        "Python" -> setOf("class")
+        "Ruby" -> setOf("class", "module")
+        "Kotlin" -> setOf("class", "object", "interface", "typealias")
+        "Go" -> setOf("type")
+        "JavaScript", "TypeScript" -> setOf("class", "interface", "type", "enum")
+        "Java" -> setOf("class", "interface", "enum", "record")
+        "C/C++" -> setOf("struct", "class", "enum", "union", "namespace")
+        "PHP" -> setOf("class", "interface", "trait")
+        else -> emptySet()
+    }
+
     private var host: SyntaxHighlighter.Host? = null
 
     // states[n] = lexer state at the start of line n (1-based); valid for n <= validUpTo
@@ -182,6 +206,7 @@ class SimpleHighlighter(
         val n = text.length
         var i = 0
         var state = startState
+        var defKind = 0
         while (i < n) {
             when (state) {
                 ST_BLOCK -> {
@@ -274,6 +299,35 @@ class SimpleHighlighter(
                         i = close + 1
                         continue
                     }
+                    // Rust: attributes, character literals and lifetimes
+                    if (isRust && c == '#' && i + 1 < n &&
+                        (text[i + 1] == '[' || (text[i + 1] == '!' && i + 2 < n && text[i + 2] == '['))
+                    ) {
+                        val close = text.indexOf(']', i)
+                        val stop = if (close < 0) n else close + 1
+                        if (collect) addToken(i, stop, KIND_FUNCTION)
+                        i = stop
+                        continue
+                    }
+                    if (isRust && c == '\'') {
+                        var stop = -1
+                        if (i + 2 < n && text[i + 1] == '\\') {
+                            val close = text.indexOf('\'', i + 2)
+                            if (close > 0) stop = close + 1
+                        } else if (i + 2 < n && text[i + 2] == '\'') {
+                            stop = i + 3
+                        }
+                        if (stop > 0) {
+                            if (collect) addToken(i, stop, KIND_STRING)
+                            i = stop
+                            continue
+                        }
+                        var j = i + 1
+                        while (j < n && (text[j].isLetterOrDigit() || text[j] == '_')) j++
+                        if (j > i + 1 && collect) addToken(i, j, KIND_TYPE)
+                        i = maxOf(j, i + 1)
+                        continue
+                    }
                     // quoted strings
                     if (lang.quotes.indexOf(c) >= 0) {
                         val close = findUnescaped(text, c, i + 1)
@@ -328,12 +382,28 @@ class SimpleHighlighter(
                         if (collect) {
                             val word = text.substring(i, j)
                             val key = if (lang.ignoreCase) word.lowercase() else word
-                            val kind = when {
-                                key in lang.keywords -> KIND_KEYWORD
+                            val isKeyword = key in lang.keywords
+                            if (isRust && !isKeyword && j < n && text[j] == '!' &&
+                                !(j + 1 < n && text[j + 1] == '=')
+                            ) {
+                                // a macro call: println!, vec!
+                                addToken(i, j + 1, KIND_FUNCTION)
+                                i = j + 1
+                                defKind = 0
+                                continue
+                            }
+                            var kind = when {
+                                isKeyword -> KIND_KEYWORD
                                 key in lang.types -> KIND_TYPE
                                 nextNonSpace(text, j) == '(' -> KIND_FUNCTION
                                 lang.classNames && word.length > 1 && word[0].isUpperCase() &&
                                     word.any { it.isLowerCase() } -> KIND_TYPE
+                                else -> 0
+                            }
+                            if (defKind != 0 && !isKeyword) kind = defKind
+                            defKind = when {
+                                key in functionDefs -> KIND_FUNCTION
+                                key in typeDefs -> KIND_TYPE
                                 else -> 0
                             }
                             if (kind != 0) addToken(i, j, kind)

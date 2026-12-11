@@ -32,6 +32,7 @@ class EditorSession : ViewModel() {
     var lspEnabled by mutableStateOf(false)
     var lspStatus by mutableStateOf("")
     val lspHosts = HashMap<String, LspHost>()
+    val lspLog = LspLog()
     val hostScope: CoroutineScope get() = viewModelScope
     val tabs = mutableStateListOf<EditorTab>()
 
