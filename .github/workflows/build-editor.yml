@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,56 +55,97 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "ndk;28.2.13676358" "cmake;3.22.1"
 
-      - name: Build debug APK
-        id: build
+      # The Rust grammar of tree-sitter, built here for arm64 (the app loads it at run time).
+      # These files are made on the runner for this build and are not committed.
+      - name: Build the Rust grammar
+        id: grammar
+        continue-on-error: true
+        run: |
+          set -e
+          git clone --depth 1 --branch v0.24.2 https://github.com/tree-sitter/tree-sitter-rust /tmp/ts-rust
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets/treesitter/rust
+          "$CC" -shared -fPIC -O2 -Wl,--strip-all -I/tmp/ts-rust/src \
+            /tmp/ts-rust/src/parser.c /tmp/ts-rust/src/scanner.c \
+            -o app/src/main/jniLibs/arm64-v8a/libtree-sitter-rust.so
+          cp /tmp/ts-rust/queries/highlights.scm app/src/main/assets/treesitter/rust/highlights.scm
+          ls -la app/src/main/jniLibs/arm64-v8a/libtree-sitter-rust.so
+
+      # 1) the build we want: optimized, with tree-sitter
+      - name: Build optimized APK with tree-sitter
+        id: opt_ts
+        if: steps.grammar.outcome == 'success'
+        continue-on-error: true
         run: |
           chmod +x gradlew
           set +e
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee build.log
+          ./gradlew :app:assembleOptimized -Poptimized=true -Ptreesitter=true --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee opt_ts.log
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Error summary
-        if: steps.build.outputs.status != '0'
-        run: |
-          {
-            echo '### Build errors'
-            echo '```'
-            grep -E "^e: |error:|What went wrong|Execution failed|FAILED" -A4 build.log | head -150
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload debug APK
-        if: steps.build.outputs.status == '0'
-        uses: actions/upload-artifact@v4
-        with:
-          name: LinuxOnAndroid-editor-debug
-          path: app/build/outputs/apk/debug/*.apk
-
-      - name: Build optimized APK (faster, best effort)
-        id: optimized
-        if: steps.build.outputs.status == '0'
+      # 2) if that failed: optimized, without tree-sitter
+      - name: Build optimized APK
+        id: opt
+        if: steps.opt_ts.outputs.status != '0'
         continue-on-error: true
         run: |
+          chmod +x gradlew
           set +e
-          ./gradlew :app:assembleOptimized -Poptimized=true --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee optimized.log
+          ./gradlew :app:assembleOptimized -Poptimized=true --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee opt.log
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Optimized error summary
-        if: steps.build.outputs.status == '0' && steps.optimized.outputs.status != '0'
+      # 3) if that failed too: a debug build, to tell compile errors from R8 errors
+      - name: Build debug APK
+        id: dbg
+        if: steps.opt_ts.outputs.status != '0' && steps.opt.outputs.status != '0'
+        continue-on-error: true
         run: |
+          chmod +x gradlew
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon -Dorg.gradle.jvmargs=-Xmx4g 2>&1 | tee dbg.log
+          echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Error summaries
+        if: always()
+        env:
+          GRAMMAR: ${{ steps.grammar.outcome }}
+          OPT_TS: ${{ steps.opt_ts.outputs.status }}
+          OPT: ${{ steps.opt.outputs.status }}
+          DBG: ${{ steps.dbg.outputs.status }}
+        run: |
+          show() {
+            echo "### $1"
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Execution failed|FAILED|R8|CMake Error|ninja: error" -A4 "$2" | head -120
+            echo '```'
+          }
           {
-            echo '### Optimized build errors'
-            echo '```'
-            grep -E "^e: |error:|What went wrong|Execution failed|FAILED|R8" -A4 optimized.log | head -120
-            echo '```'
+            echo "Rust grammar step: $GRAMMAR"
+            if [ -n "$OPT_TS" ] && [ "$OPT_TS" != "0" ]; then show "Errors: optimized + tree-sitter" opt_ts.log; fi
+            if [ -n "$OPT" ] && [ "$OPT" != "0" ]; then show "Errors: optimized" opt.log; fi
+            if [ -n "$DBG" ] && [ "$DBG" != "0" ]; then show "Errors: debug" dbg.log; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload optimized APK
-        if: steps.optimized.outputs.status == '0'
+      - name: Upload APK (optimized, tree-sitter)
+        if: steps.opt_ts.outputs.status == '0'
         uses: actions/upload-artifact@v4
         with:
-          name: LinuxOnAndroid-editor-optimized
+          name: LinuxOnAndroid-optimized-treesitter
           path: app/build/outputs/apk/optimized/*.apk
+
+      - name: Upload APK (optimized)
+        if: steps.opt.outputs.status == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinuxOnAndroid-optimized
+          path: app/build/outputs/apk/optimized/*.apk
+
+      - name: Upload APK (debug)
+        if: steps.dbg.outputs.status == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinuxOnAndroid-debug
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: Upload build logs
         if: always()
@@ -112,9 +153,11 @@ jobs:
         with:
           name: build-logs
           path: |
-            build.log
-            optimized.log
+            opt_ts.log
+            opt.log
+            dbg.log
+          if-no-files-found: ignore
 
-      - name: Fail if the debug build failed
-        if: steps.build.outputs.status != '0'
+      - name: Fail if no build worked
+        if: steps.opt_ts.outputs.status != '0' && steps.opt.outputs.status != '0' && steps.dbg.outputs.status != '0'
         run: exit 1
