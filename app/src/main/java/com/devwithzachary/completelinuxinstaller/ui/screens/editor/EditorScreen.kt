@@ -123,6 +123,8 @@ private data class EditorColors(
 private class ViewState(var dark: Boolean) {
     var colors: EditorColors? = null
     var lsp: LspBinding? = null
+    var parsers = 0
+    var highlighterGeneration = 0
     @Volatile var released = false
     var loaded = false
 }
@@ -192,6 +194,22 @@ fun EditorScreen(
     var showGoto by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showLspLog by remember { mutableStateOf(false) }
+
+    val parserStore = remember { ParserStore.get(context) }
+    val parsersAvailable = remember { Highlighters.treeSitterBuilt && parserStore.isSupportedDevice }
+    var showParsers by rememberSaveable { mutableStateOf(false) }
+
+    // the first time the editor is opened: offer the parsers once; later, look for an update now and then
+    LaunchedEffect(parsersAvailable) {
+        if (!parsersAvailable) return@LaunchedEffect
+        if (!parserStore.isInstalled) {
+            if (!parserStore.promptDismissed) showParsers = true
+        } else if (System.currentTimeMillis() - parserStore.lastUpdateCheck > 7L * 24 * 60 * 60 * 1000) {
+            if (parserStore.checkForUpdate() == ParserStore.UpdateState.AVAILABLE) {
+                snackbar.showSnackbar("Syntax parser update available: menu, Syntax parsers.")
+            }
+        }
+    }
     var pendingClose by remember { mutableStateOf<EditorTab?>(null) }
 
     fun message(id: Int, vararg args: Any) {
@@ -361,7 +379,9 @@ fun EditorScreen(
                     session.lspEnabled = !session.lspEnabled
                     if (!session.lspEnabled) session.lspStatus = ""
                 },
-                onShowLspLog = { showLspLog = true }
+                onShowLspLog = { showLspLog = true },
+                showParsers = parsersAvailable,
+                onParsers = { showParsers = true }
             )
 
             if (session.tabs.isNotEmpty()) {
@@ -395,6 +415,7 @@ fun EditorScreen(
                                 view.tag = ViewState(editorColors.dark)
                                 configureView(view, editorColors, session.wordWrap)
                                 (view.tag as ViewState).colors = editorColors
+                                (view.tag as ViewState).parsers = session.parsersVersion
                                 liveRef.view = view
                                 attachTab(view, active) { loaded -> bindLsp(loaded, active) }
                                 view
@@ -407,8 +428,9 @@ fun EditorScreen(
                                         state.colors = editorColors
                                         applyColors(view, editorColors)
                                     }
-                                    if (state.dark != editorColors.dark) {
+                                    if (state.dark != editorColors.dark || state.parsers != session.parsersVersion) {
                                         state.dark = editorColors.dark
+                                        state.parsers = session.parsersVersion
                                         installHighlighter(view, active, editorColors.dark)
                                     }
                                 }
@@ -484,6 +506,17 @@ fun EditorScreen(
         )
     }
 
+    if (showParsers && parsersAvailable) {
+        ParsersDialog(
+            store = parserStore,
+            onDismiss = {
+                showParsers = false
+                parserStore.promptDismissed = true
+            },
+            onChanged = { session.parsersVersion++ }
+        )
+    }
+
     if (showLspLog) {
         val logText = session.lspLog.text().ifEmpty { "(empty)" }
         AlertDialog(
@@ -548,12 +581,25 @@ private fun applyColors(view: EditorView, c: EditorColors) {
 }
 
 private fun installHighlighter(view: EditorView, tab: EditorTab, dark: Boolean) {
-    val lang = EditorLanguages.forFile(tab.name)
-    if (lang == null) {
-        view.setSyntaxHighlighter(null)
-    } else {
-        val palette = if (dark) HighlightPalette.DARK else HighlightPalette.LIGHT
-        view.setSyntaxHighlighter(Highlighters.create(view.context, lang, palette))
+    val palette = if (dark) HighlightPalette.DARK else HighlightPalette.LIGHT
+    val state = view.tag as? ViewState
+    val generation = (state?.highlighterGeneration ?: 0) + 1
+    state?.highlighterGeneration = generation
+
+    // the light highlighter now; the one of tree-sitter replaces it when it is ready
+    val simple = Highlighters.simple(EditorLanguages.forFile(tab.name), palette)
+    view.setSyntaxHighlighter(simple)
+    Highlighters.treeSitterLater(
+        context = view.context,
+        fileName = tab.name,
+        fallback = simple,
+        palette = palette,
+        post = { view.post(it) }
+    ) { treeSitter ->
+        // not if the view is gone, or a newer highlighter was asked for meanwhile
+        if (state == null || (!state.released && state.highlighterGeneration == generation)) {
+            view.setSyntaxHighlighter(treeSitter)
+        }
     }
 }
 
@@ -642,7 +688,9 @@ private fun EditorTopBar(
     showLsp: Boolean,
     lspOn: Boolean,
     onToggleLsp: () -> Unit,
-    onShowLspLog: () -> Unit
+    onShowLspLog: () -> Unit,
+    showParsers: Boolean,
+    onParsers: () -> Unit
 ) {
     val context = LocalContext.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -717,6 +765,12 @@ private fun EditorTopBar(
                             DropdownMenuItem(
                                 text = { Text(context.getString(R.string.editor_lsp_log)) },
                                 onClick = { onMenu(false); onShowLspLog() }
+                            )
+                        }
+                        if (showParsers) {
+                            DropdownMenuItem(
+                                text = { Text("Syntax parsers") },
+                                onClick = { onMenu(false); onParsers() }
                             )
                         }
                         DropdownMenuItem(

@@ -1,6 +1,7 @@
 package com.devwithzachary.completelinuxinstaller.ui.screens.editor
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,9 @@ class EditorSession : ViewModel() {
     var currentDir by mutableStateOf<File?>(null)
     var activeId by mutableStateOf<String?>(null)
     var wordWrap by mutableStateOf(false)
+
+    /** Goes up when the syntax parsers are installed, updated or removed: files are colored again. */
+    var parsersVersion by mutableIntStateOf(0)
 
     /** The language server (rust-analyzer) is off until the user turns it on: it is heavy. */
     var lspEnabled by mutableStateOf(false)

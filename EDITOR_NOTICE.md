@@ -28,6 +28,12 @@ for anything you publish: generate your own release key for that.
 The `treesitter` module (Kotlin/JNI bindings, from xedit-app, Apache-2.0 with tree-sitter's
 MIT license in `treesitter/LICENSE-kotlin-tree-sitter`) is built only in a build asked for
 it (`-Ptreesitter=true`). It builds the C library of [tree-sitter](https://github.com/tree-sitter/tree-sitter)
-(MIT, tag v0.27.1, fetched at build time), and CI compiles the
-[Rust grammar](https://github.com/tree-sitter/tree-sitter-rust) (MIT, tag v0.24.2) and its
-highlight query into the APK. The code in `treesitter/.../glue/` is new.
+(MIT, tag v0.27.1, fetched at build time). The code in `treesitter/.../glue/` is new.
+
+The grammars are **not** part of the APK. When the user agrees, the app downloads them at run
+time from the release `android-tree-sitter` of
+[lzhiyong/tree-sitter-parser](https://github.com/lzhiyong/tree-sitter-parser) (Apache-2.0:
+arm64 parser libraries, each under its grammar's own license, and highlight queries mirrored
+from [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter), Apache-2.0).
+The app checks each file against the SHA-256 that GitHub lists for the release asset, and
+asks before it downloads or updates anything.

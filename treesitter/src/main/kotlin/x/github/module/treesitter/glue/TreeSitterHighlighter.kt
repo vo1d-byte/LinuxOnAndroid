@@ -16,7 +16,7 @@ import x.github.module.treesitter.TSQuery
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-private const val TAG = "TreeSitterRust"
+private const val TAG = "TreeSitter"
 
 private const val K_KEYWORD = 1
 private const val K_STRING = 2
@@ -25,6 +25,7 @@ private const val K_NUMBER = 4
 private const val K_TYPE = 5
 private const val K_FUNCTION = 6
 private const val K_VARIABLE = 7
+private const val K_NONE = 0
 
 // a capture that is a number (1, 0xff, 2.5) or a keyword (true, false): looked at in the text
 private const val K_CONST_BUILTIN = -1
@@ -32,18 +33,32 @@ private const val K_CONST_BUILTIN = -1
 /** Spans longer than this are kept apart, so a line only looks at the short ones near it. */
 private const val LONG_SPAN = 2048
 
-/** The color class of a capture of the highlights query; 0 for no color. */
+/**
+ * The color class of a capture of a highlights query (nvim-treesitter's names); [K_NONE]
+ * for no color. A capture is painted by the nearest name that is known, so
+ * `@function.method.call` is a function and `@keyword.return` a keyword.
+ */
 private fun kindOf(name: String): Int = when {
     name == "constant.builtin" -> K_CONST_BUILTIN
     name == "variable.builtin" -> K_KEYWORD
+    name == "string.escape" || name == "escape" -> K_NUMBER
+    name == "diff.plus" -> K_NUMBER
+    name == "diff.minus" -> K_STRING
+    name == "diff.delta" -> K_TYPE
+    name == "boolean" -> K_KEYWORD
     name.startsWith("keyword") -> K_KEYWORD
-    name.startsWith("function") || name == "attribute" -> K_FUNCTION
-    name.startsWith("type") || name == "constructor" || name == "label" -> K_TYPE
-    name == "escape" || name == "number" -> K_NUMBER
-    name.startsWith("string") || name == "character" -> K_STRING
+    name.startsWith("function") || name == "attribute" || name.startsWith("attribute.") -> K_FUNCTION
+    name.startsWith("type") || name == "constructor" || name == "label" ||
+        name == "module" || name.startsWith("module.") || name == "namespace" -> K_TYPE
+    name.startsWith("number") -> K_NUMBER
+    name.startsWith("string") || name == "character" || name.startsWith("character.") -> K_STRING
     name.startsWith("comment") -> K_COMMENT
-    name.startsWith("variable") || name == "property" || name == "constant" -> K_VARIABLE
-    else -> 0
+    name == "tag" || name == "tag.builtin" -> K_KEYWORD
+    name.startsWith("tag") -> K_VARIABLE
+    name.startsWith("markup.heading") -> K_FUNCTION
+    name.startsWith("markup.link") || name.startsWith("markup.raw") -> K_STRING
+    name.startsWith("variable") || name == "property" || name.startsWith("constant") -> K_VARIABLE
+    else -> K_NONE
 }
 
 /** The colored ranges of a file (char offsets), in the order of the query: later ones win. */
@@ -102,13 +117,13 @@ internal class Spans(
 }
 
 /**
- * Colors a Rust file from its syntax tree. The file is parsed and queried on a worker
+ * Colors a file from its syntax tree. The file is parsed and queried on a worker
  * thread, a moment after the last edit; until then the ranges of the last result are
  * kept in place as the text changes, so the colors do not jump while typing. Lines are
  * colored by [fallback] until the first result, and for good if tree-sitter fails.
  */
 internal class TreeSitterHighlighter(
-    private val grammar: RustGrammar,
+    private val grammar: Grammar,
     private val colors: IntArray,
     private val fallback: SyntaxHighlighter?
 ) : SyntaxHighlighter {
