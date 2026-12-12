@@ -125,6 +125,7 @@ class ParserStore private constructor(context: Context) {
                     fileTypes = null
                 }
                 root.listFiles()?.filter { it.name != stamp }?.forEach { it.deleteRecursively() }
+                Unit
             } catch (e: Throwable) {
                 target.deleteRecursively()
                 throw e
