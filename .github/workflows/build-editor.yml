@@ -21,6 +21,9 @@ jobs:
             unzip -o overlay.zip -d .
             rm overlay.zip
           fi
+          # files that an earlier overlay put in the repository and this one no longer has
+          # (unzip adds and replaces files, it never deletes them)
+          rm -f treesitter/src/main/kotlin/x/github/module/treesitter/glue/RustHighlighters.kt
           if [ ! -d editor/src ]; then
             git clone https://github.com/lzhiyong/xedit-app.git /tmp/xedit
             git -C /tmp/xedit checkout 4e44db15ad503cf70e3cba846f3a832e18ce2e4d
