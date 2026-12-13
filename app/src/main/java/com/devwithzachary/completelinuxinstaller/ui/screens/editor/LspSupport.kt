@@ -278,7 +278,10 @@ class LspBinding(
     private fun showCompletions(result: CompletionResult, line: Int, column: Int) {
         val lineText = view.getTextBuffer().getLineContent(line)
         val prefix = CompletionRanker.prefixAt(lineText, column - 1)
-        val ranked = CompletionRanker.rank(result.items, prefix).take(60)
+        val fuzzy = CompletionRanker.rank(result.items, prefix)
+        // names with the typed text in them first-class; the ones that only share its letters are noise
+        val strict = if (prefix.isEmpty()) fuzzy else fuzzy.filter { it.label.contains(prefix, ignoreCase = true) }
+        val ranked = (if (strict.isNotEmpty()) strict else fuzzy).take(60)
         if (ranked.isEmpty()) {
             view.dismissCompletions()
             return

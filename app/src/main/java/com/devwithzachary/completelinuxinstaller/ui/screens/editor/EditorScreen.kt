@@ -99,6 +99,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import x.github.module.editor.input.AutoPair
+import x.github.module.editor.input.CommentToggle
+import x.github.module.editor.structure.IndentationGuideProvider
+import x.github.module.editor.structure.PlainBracketMatcher
 import x.github.module.editor.view.EditorView
 import java.io.File
 import java.util.concurrent.Executors
@@ -137,7 +141,7 @@ private class LiveRef {
 private const val LSP_MAX_BYTES = 400_000L
 
 private val EXTRA_KEYS = listOf(
-    "⇥" to "\t", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]",
+    "⇥" to "    ", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]",
     "<" to "<", ">" to ">", ";" to ";", ":" to ":", "\"" to "\"", "'" to "'", "=" to "=",
     "+" to "+", "-" to "-", "*" to "*", "/" to "/", "\\" to "\\", "|" to "|", "&" to "&",
     "!" to "!", "?" to "?", "_" to "_", "#" to "#", "$" to "$", "%" to "%", "~" to "~",
@@ -371,6 +375,11 @@ fun EditorScreen(
                 },
                 onMenu = { menuOpen = it },
                 onGoto = { showGoto = true },
+                canComment = active != null && commentStyleFor(active.name) != null,
+                onToggleComment = {
+                    val style = active?.let { commentStyleFor(it.name) }
+                    if (style != null) liveRef.view?.toggleComment(style)
+                },
                 onToggleWrap = { session.wordWrap = !session.wordWrap },
                 onCloseTab = { session.activeTab?.let { requestClose(it) } },
                 showLsp = active != null && EditorTools.lspRequirement(active.name) != null,
@@ -565,7 +574,29 @@ private fun configureView(view: EditorView, colors: EditorColors, wrap: Boolean)
     view.setWordwrap(wrap)
     view.setGutterEnabled(true)
     view.setLineNumbersVisible(true)
+
+    // typing: indentation of the line above, closing brackets and quotes, matching bracket
+    view.setIndentUnit("    ")
+    view.setAutoIndent(true)
+    view.setAutoPairs(AutoPair.DEFAULTS)
+    view.setBracketMatcher(PlainBracketMatcher())
+    view.setBracketMatchStyle()
+    view.setIndentGuideProvider(IndentationGuideProvider(4))
     applyColors(view, colors)
+}
+
+/** The pairs that close themselves in this file: a `'` is a lifetime or an apostrophe in many places. */
+private fun autoPairsFor(fileName: String): List<AutoPair> {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    val quoteIsNotAPair = ext in setOf("rs", "md", "txt", "tex", "lisp", "el", "clj", "ml", "hs") || ext.isEmpty()
+    return if (quoteIsNotAPair) AutoPair.DEFAULTS.filter { it.open != '\'' } else AutoPair.DEFAULTS
+}
+
+/** The comment marks of the file's language, or null when the editor does not know them. */
+private fun commentStyleFor(fileName: String): CommentToggle.Style? {
+    val lang = EditorLanguages.forFile(fileName) ?: return null
+    val style = CommentToggle.Style(lang.lineComments.firstOrNull(), lang.blockStart, lang.blockEnd)
+    return if (style.hasLine || style.hasBlock) style else null
 }
 
 private fun applyColors(view: EditorView, c: EditorColors) {
@@ -578,6 +609,7 @@ private fun applyColors(view: EditorView, c: EditorColors) {
     view.setHandleColor(c.accent)
     view.setGutterBackgroundColor(c.gutter)
     view.setGutterDividerColor(c.divider)
+    view.setIndentGuideColors(c.divider, c.accent)
 }
 
 private fun installHighlighter(view: EditorView, tab: EditorTab, dark: Boolean) {
@@ -637,6 +669,7 @@ private fun loadText(
         return
     }
     state.loaded = true
+    view.setAutoPairs(autoPairsFor(tab.name))
     installHighlighter(view, tab, state.dark)
     view.setOnModifiedChangeListener { modified -> tab.modified = modified }
     if (restoreModified) {
@@ -683,6 +716,8 @@ private fun EditorTopBar(
     onRun: () -> Unit,
     onMenu: (Boolean) -> Unit,
     onGoto: () -> Unit,
+    canComment: Boolean,
+    onToggleComment: () -> Unit,
     onToggleWrap: () -> Unit,
     onCloseTab: () -> Unit,
     showLsp: Boolean,
@@ -753,6 +788,12 @@ private fun EditorTopBar(
                             text = { Text(context.getString(R.string.editor_goto_line)) },
                             onClick = { onMenu(false); onGoto() }
                         )
+                        if (canComment) {
+                            DropdownMenuItem(
+                                text = { Text(context.getString(R.string.editor_comment)) },
+                                onClick = { onMenu(false); onToggleComment() }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(context.getString(R.string.editor_word_wrap) + if (wordWrap) "  ✓" else "") },
                             onClick = { onMenu(false); onToggleWrap() }

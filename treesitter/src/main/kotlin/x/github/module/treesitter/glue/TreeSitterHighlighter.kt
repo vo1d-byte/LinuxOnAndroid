@@ -30,6 +30,9 @@ private const val K_NONE = 0
 // a capture that is a number (1, 0xff, 2.5) or a keyword (true, false): looked at in the text
 private const val K_CONST_BUILTIN = -1
 
+// a capture that is a function-like name, unless a quote comes right before it (a lifetime, 'a)
+private const val K_ATTRIBUTE = -2
+
 /** Spans longer than this are kept apart, so a line only looks at the short ones near it. */
 private const val LONG_SPAN = 2048
 
@@ -47,7 +50,8 @@ private fun kindOf(name: String): Int = when {
     name == "diff.delta" -> K_TYPE
     name == "boolean" -> K_KEYWORD
     name.startsWith("keyword") -> K_KEYWORD
-    name.startsWith("function") || name == "attribute" || name.startsWith("attribute.") -> K_FUNCTION
+    name == "attribute" || name.startsWith("attribute.") -> K_ATTRIBUTE
+    name.startsWith("function") -> K_FUNCTION
     name.startsWith("type") || name == "constructor" || name == "label" ||
         name == "module" || name.startsWith("module.") || name == "namespace" -> K_TYPE
     name.startsWith("number") -> K_NUMBER
@@ -246,6 +250,8 @@ internal class TreeSitterHighlighter(
                         val e = endByte ushr 1
                         if (kind == K_CONST_BUILTIN) {
                             kind = if (s < text.length && text[s].isDigit()) K_NUMBER else K_KEYWORD
+                        } else if (kind == K_ATTRIBUTE) {
+                            kind = if (s > 0 && text[s - 1] == '\'') K_TYPE else K_FUNCTION
                         }
                         if (e > s) {
                             if (n == starts.size) {
