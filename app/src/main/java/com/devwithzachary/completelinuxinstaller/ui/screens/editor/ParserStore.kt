@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -21,6 +22,7 @@ object ParserSource {
     const val LANGUAGES_ASSET = "tree-sitter-languages-aarch64.zip"
     const val QUERIES_ASSET = "tree-sitter-queries.zip"
     const val CONFIGS_ASSET = "tree-sitter-configs.zip"
+    const val SNIPPETS_ASSET = "tree-sitter-snippets.zip"
 }
 
 /**
@@ -49,6 +51,7 @@ class ParserStore private constructor(context: Context) {
     private val lock = Any()
 
     private var queryCache = HashMap<String, String?>()
+    private val snippetCache = HashMap<String, List<SnippetEntry>>()
     private var queryCacheStamp: String? = null
     private var fileTypes: FileTypes? = null
     private var fileTypesStamp: String? = null
@@ -81,9 +84,95 @@ class ParserStore private constructor(context: Context) {
         } catch (e: Exception) {
             0
         }
-        val bytes = listOf(LANGUAGES_ZIP, QUERIES_ZIP, CONFIGS_ZIP).sumOf { File(dir, it).length() }
+        val bytes = listOf(LANGUAGES_ZIP, QUERIES_ZIP, CONFIGS_ZIP, SNIPPETS_ZIP).sumOf { File(dir, it).length() }
         return Info(prefs.getLong(KEY_INSTALLED_AT, 0L), count, bytes)
     }
+
+    // region snippets
+
+    val hasSnippets: Boolean get() = currentDir?.let { File(it, SNIPPETS_ZIP).isFile } == true
+
+    /** An install made before the snippets were part of it: fetches them alone (a small file). */
+    suspend fun ensureSnippets(): Boolean = withContext(Dispatchers.IO) {
+        val dir = currentDir ?: return@withContext false
+        val file = File(dir, SNIPPETS_ZIP)
+        if (file.isFile) return@withContext true
+        try {
+            val meta = fetchMeta()
+            val part = File(dir, "$SNIPPETS_ZIP.part")
+            download(ParserSource.BASE + ParserSource.SNIPPETS_ASSET, part, meta?.get(ParserSource.SNIPPETS_ASSET)?.digest) { }
+            if (!part.renameTo(file)) {
+                part.delete()
+                return@withContext false
+            }
+            synchronized(lock) { snippetCache.clear() }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** The snippets of friendly-snippets for the language of [fileName]; empty when there are none. */
+    fun snippetsFor(fileName: String): List<SnippetEntry> {
+        val ids = SnippetLanguages.idsFor(fileName)
+        if (ids.isEmpty()) return emptyList()
+        val archive = currentDir?.let { File(it, SNIPPETS_ZIP) }?.takeIf { it.isFile } ?: return emptyList()
+        val key = ids.joinToString(",")
+        synchronized(lock) { snippetCache[key]?.let { return it } }
+        val read = try {
+            readSnippets(archive, ids)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        synchronized(lock) { snippetCache[key] = read }
+        return read
+    }
+
+    private fun readSnippets(archive: File, ids: List<String>): List<SnippetEntry> = ZipFile(archive).use { zip ->
+        val manifest = zip.getEntry("package.json") ?: return@use emptyList()
+        val files = JSONObject(zip.getInputStream(manifest).bufferedReader().use { it.readText() })
+            .getJSONObject("contributes").getJSONArray("snippets")
+        val seen = HashSet<String>()
+        val out = ArrayList<SnippetEntry>()
+        for (i in 0 until files.length()) {
+            val item = files.getJSONObject(i)
+            val languages = when (val value = item.opt("language")) {
+                is JSONArray -> (0 until value.length()).map { value.optString(it) }
+                is String -> listOf(value)
+                else -> emptyList()
+            }
+            if (languages.none { it in ids }) continue
+            val entry = zip.getEntry(item.optString("path").removePrefix("./")) ?: continue
+            try {
+                val json = JSONObject(zip.getInputStream(entry).bufferedReader().use { it.readText() })
+                for (name in json.keys()) {
+                    val snippet = json.optJSONObject(name) ?: continue
+                    val body = joinLines(snippet.opt("body")) ?: continue
+                    val description = snippet.optString("description", name)
+                    for (prefix in prefixesOf(snippet.opt("prefix"))) {
+                        if (seen.add(prefix + "\u0000" + body)) out.add(SnippetEntry(prefix, body, description))
+                    }
+                }
+            } catch (e: Exception) {
+                // a file that does not parse: the others are still good
+            }
+        }
+        out
+    }
+
+    private fun prefixesOf(value: Any?): List<String> = when (value) {
+        is JSONArray -> (0 until value.length()).map { value.optString(it) }
+        is String -> listOf(value)
+        else -> emptyList()
+    }.filter { it.isNotEmpty() }
+
+    private fun joinLines(value: Any?): String? = when (value) {
+        is JSONArray -> (0 until value.length()).joinToString("\n") { value.optString(it) }
+        is String -> value
+        else -> null
+    }
+
+    // endregion
 
     // region download
 
@@ -115,6 +204,10 @@ class ParserStore private constructor(context: Context) {
                 ZipFile(File(target, LANGUAGES_ZIP)).use {
                     if (it.getEntry("tree_sitter_rust.so") == null) throw IOException("The parsers archive looks wrong.")
                 }
+                // the snippets are a small extra: an install does not fail without them
+                runCatching {
+                    download(ParserSource.BASE + ParserSource.SNIPPETS_ASSET, File(target, SNIPPETS_ZIP), meta?.get(ParserSource.SNIPPETS_ASSET)?.digest) { }
+                }.onFailure { File(target, SNIPPETS_ZIP).delete() }
                 prefs.edit()
                     .putString(KEY_CURRENT, stamp)
                     .putLong(KEY_INSTALLED_AT, System.currentTimeMillis())
@@ -122,6 +215,7 @@ class ParserStore private constructor(context: Context) {
                     .apply()
                 synchronized(lock) {
                     queryCache.clear()
+                    snippetCache.clear()
                     fileTypes = null
                 }
                 root.listFiles()?.filter { it.name != stamp }?.forEach { it.deleteRecursively() }
@@ -345,6 +439,7 @@ class ParserStore private constructor(context: Context) {
         private const val LANGUAGES_ZIP = "languages.zip"
         private const val QUERIES_ZIP = "queries.zip"
         private const val CONFIGS_ZIP = "configs.zip"
+        private const val SNIPPETS_ZIP = "snippets.zip"
         private const val KEY_CURRENT = "current"
         private const val KEY_INSTALLED_AT = "installedAt"
         private const val KEY_UPDATED_AT = "updatedAt"
@@ -364,5 +459,37 @@ class ParserStore private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: ParserStore(context).also { instance = it }
             }
+    }
+}
+
+/** A snippet of friendly-snippets: typed as [prefix], inserted as [body] (VS Code syntax). */
+class SnippetEntry(val prefix: String, val body: String, val description: String)
+
+/** The language ids of friendly-snippets (VS Code's) for a file name. */
+internal object SnippetLanguages {
+    fun idsFor(fileName: String): List<String> = when (fileName.substringAfterLast('.', "").lowercase()) {
+        "rs" -> listOf("rust")
+        "py", "pyw" -> listOf("python")
+        "c", "h" -> listOf("c")
+        "cpp", "cc", "cxx", "hpp", "hh", "hxx" -> listOf("cpp")
+        "js", "mjs", "cjs" -> listOf("javascript")
+        "jsx" -> listOf("javascriptreact", "javascript")
+        "ts" -> listOf("typescript")
+        "tsx" -> listOf("typescriptreact", "typescript")
+        "java" -> listOf("java")
+        "kt", "kts" -> listOf("kotlin")
+        "go" -> listOf("go")
+        "lua" -> listOf("lua")
+        "php" -> listOf("php")
+        "rb" -> listOf("ruby")
+        "sh", "bash", "zsh" -> listOf("shellscript")
+        "html", "htm" -> listOf("html")
+        "css" -> listOf("css")
+        "scss" -> listOf("scss")
+        "md" -> listOf("markdown")
+        "json" -> listOf("json")
+        "yml", "yaml" -> listOf("yaml")
+        "sql" -> listOf("sql")
+        else -> emptyList()
     }
 }

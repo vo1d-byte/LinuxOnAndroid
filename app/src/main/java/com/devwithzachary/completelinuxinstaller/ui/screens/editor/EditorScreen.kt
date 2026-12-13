@@ -129,6 +129,8 @@ private class ViewState(var dark: Boolean) {
     var lsp: LspBinding? = null
     var parsers = 0
     var highlighterGeneration = 0
+    var localCompletion: LocalCompletion? = null
+    var localBinding: LocalCompletionBinding? = null
     @Volatile var released = false
     var loaded = false
 }
@@ -201,6 +203,20 @@ fun EditorScreen(
 
     val parserStore = remember { ParserStore.get(context) }
     val parsersAvailable = remember { Highlighters.treeSitterBuilt && parserStore.isSupportedDevice }
+
+    // the choice of the language server survives a restart of the app
+    val editorPrefs = remember { context.getSharedPreferences("editor_prefs", Context.MODE_PRIVATE) }
+    LaunchedEffect(Unit) {
+        if (!session.lspRestored) {
+            session.lspRestored = true
+            session.lspEnabled = editorPrefs.getBoolean("lsp_enabled", false)
+        }
+    }
+
+    // parsers installed before the snippets were part of them: fetch the snippets (a small file)
+    LaunchedEffect(Unit) {
+        if (parserStore.isInstalled && !parserStore.hasSnippets) parserStore.ensureSnippets()
+    }
     var showParsers by rememberSaveable { mutableStateOf(false) }
 
     // the first time the editor is opened: offer the parsers once; later, look for an update now and then
@@ -307,9 +323,14 @@ fun EditorScreen(
             if (!ready || state.released || state.lsp != null || !session.lspEnabled) return@launch
             val root = withContext(Dispatchers.IO) { LspSupport.projectRoot(c.rootDir, tab.file) }
             val options = withContext(Dispatchers.IO) { LspSupport.initOptions(c.rootDir, tab.file) }
-            val host = LspSupport.hostFor(session, pRootEngine, c, EditorFiles.guestPath(c.rootDir, root), options)
+            val host = LspSupport.hostFor(
+                session, pRootEngine, c, EditorFiles.guestPath(c.rootDir, root), options,
+                EditorFiles.guestPath(c.rootDir, tab.file)
+            )
             val uri = LspSupport.uriOf(EditorFiles.guestPath(c.rootDir, tab.file))
-            val binding = LspBinding(view, host, uri, "rust", session.hostScope)
+            val binding = LspBinding(
+                view, host, uri, "rust", session.hostScope, state.localCompletion, state.localBinding
+            )
             state.lsp = binding
             binding.attach()
         }
@@ -387,6 +408,7 @@ fun EditorScreen(
                 onToggleLsp = {
                     session.lspEnabled = !session.lspEnabled
                     if (!session.lspEnabled) session.lspStatus = ""
+                    editorPrefs.edit().putBoolean("lsp_enabled", session.lspEnabled).apply()
                 },
                 onShowLspLog = { showLspLog = true },
                 showParsers = parsersAvailable,
@@ -671,6 +693,15 @@ private fun loadText(
     state.loaded = true
     view.setAutoPairs(autoPairsFor(tab.name))
     installHighlighter(view, tab, state.dark)
+
+    // completions that need no server: snippets, keywords and the words of the file
+    val store = ParserStore.get(view.context)
+    val completion = LocalCompletion(view, tab.name) { store.snippetsFor(tab.name) }
+    val localBinding = LocalCompletionBinding(view, completion)
+    localBinding.attach()
+    state.localCompletion = completion
+    state.localBinding = localBinding
+    ioExecutor.execute { runCatching { store.snippetsFor(tab.name) } } // read before they are needed
     view.setOnModifiedChangeListener { modified -> tab.modified = modified }
     if (restoreModified) {
         view.markUnsaved()
@@ -694,6 +725,9 @@ private fun releaseTab(view: CodeEditorView, tab: EditorTab) {
     }
     state.lsp?.detach()
     state.lsp = null
+    state.localBinding?.detach()
+    state.localBinding = null
+    state.localCompletion = null
     view.setOnModifiedChangeListener(null)
     view.setSyntaxHighlighter(null)
 }

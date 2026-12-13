@@ -87,6 +87,8 @@ class LspHost(
     rootUri: String,
     initializationOptions: Any?,
     val log: LspLog,
+    /** The files outside any Cargo project the server was told about (it knows no others). */
+    val detachedFiles: Set<String>,
     private val onStatus: (String) -> Unit
 ) {
     /** One thread: the messages to the server go out in the order they were made. */
@@ -161,7 +163,9 @@ class LspBinding(
     private val host: LspHost,
     private val uri: String,
     private val languageId: String,
-    private val hostScope: CoroutineScope
+    private val hostScope: CoroutineScope,
+    private val local: LocalCompletion? = null,
+    private val localBinding: LocalCompletionBinding? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var document: LspDocument? = null
@@ -212,6 +216,8 @@ class LspBinding(
         document = null
         scope.cancel()
         if (doc != null) hostScope.launch(host.serial) { runCatching { doc.close() } }
+        // the completions that need no server go on
+        localBinding?.attach()
     }
 
     private fun onEdits(changes: List<EditorDocument.AppliedChange>) {
@@ -232,8 +238,37 @@ class LspBinding(
             last == null -> view.dismissCompletions()
             before.endsWith("::") && ":" in triggers -> requestCompletion(":")
             last == '.' && "." in triggers -> requestCompletion(".")
-            CompletionRanker.isWordChar(last) -> requestCompletion(null)
+            CompletionRanker.isWordChar(last) -> {
+                showLocalNow()
+                requestCompletion(null)
+            }
             else -> view.dismissCompletions()
+        }
+    }
+
+    /** The snippets, keywords and words at once; the server's items come in when they are there. */
+    private fun showLocalNow() {
+        val completion = local ?: return
+        val line = view.getCursorLine()
+        val column = view.getCursorColumn()
+        val prefix = CompletionRanker.prefixAt(view.getTextBuffer().getLineContent(line), column - 1)
+        val items = completion.items(prefix)
+        if (items.isNotEmpty()) view.showCompletions(items) { picked -> dispatch(picked) }
+    }
+
+    private fun dispatch(picked: CompletionWindow.Item) {
+        val tag = picked.tag
+        val completion = local
+        if (tag is LspCompletionItem) {
+            pick(tag)
+        } else if (completion != null && completion.owns(picked)) {
+            suppress = true
+            try {
+                completion.apply(picked)
+            } finally {
+                view.post { suppress = false }
+            }
+            scheduleSync(150)
         }
     }
 
@@ -282,11 +317,7 @@ class LspBinding(
         // names with the typed text in them first-class; the ones that only share its letters are noise
         val strict = if (prefix.isEmpty()) fuzzy else fuzzy.filter { it.label.contains(prefix, ignoreCase = true) }
         val ranked = (if (strict.isNotEmpty()) strict else fuzzy).take(60)
-        if (ranked.isEmpty()) {
-            view.dismissCompletions()
-            return
-        }
-        val items = ranked.map { item ->
+        val serverItems = ranked.map { item ->
             val (badge, color) = badgeOf(item.kind)
             CompletionWindow.Item(
                 label = item.label,
@@ -297,9 +328,15 @@ class LspBinding(
                 tag = item
             )
         }
-        view.showCompletions(items) { picked ->
-            (picked.tag as? LspCompletionItem)?.let { pick(it) }
+        // the server's items first, then the snippets, keywords and words it did not give
+        val given = serverItems.mapTo(HashSet()) { it.label }
+        val localItems = local?.items(prefix).orEmpty().filter { it.label !in given }
+        val items = serverItems + localItems
+        if (items.isEmpty()) {
+            view.dismissCompletions()
+            return
         }
+        view.showCompletions(items) { picked -> dispatch(picked) }
     }
 
     /** Asks the server for what the item still lacks (the `use` of an auto-import), then puts it in. */
@@ -440,9 +477,18 @@ object LspSupport {
         engine: PRootEngine,
         container: ContainerInstance,
         guestRoot: String,
-        initOptions: Any?
+        initOptions: Any?,
+        filePath: String
     ): LspHost {
         val key = "${container.id}|$guestRoot|rust"
+        val detached = ((initOptions as? Map<*, *>)?.get("detachedFiles") as? List<*>)
+            ?.filterIsInstance<String>()?.toSet().orEmpty()
+        val running = session.lspHosts[key]
+        if (running != null && initOptions != null && filePath !in running.detachedFiles) {
+            // rust-analyzer only knows the lone files it was started with: start it again with this one
+            running.close()
+            session.lspHosts.remove(key)
+        }
         return session.lspHosts.getOrPut(key) {
             session.lspLog.clear()
             LspHost(
@@ -452,6 +498,7 @@ object LspSupport {
                 rootUri = uriOf(guestRoot),
                 initializationOptions = initOptions,
                 log = session.lspLog,
+                detachedFiles = detached,
                 onStatus = { session.lspStatus = it }
             )
         }

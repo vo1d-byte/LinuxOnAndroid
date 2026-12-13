@@ -34,6 +34,9 @@ class EditorSession : ViewModel() {
 
     /** The language server (rust-analyzer) is off until the user turns it on: it is heavy. */
     var lspEnabled by mutableStateOf(false)
+
+    /** The saved choice is read once per session (it is what the user left, not what this class starts with). */
+    var lspRestored = false
     var lspStatus by mutableStateOf("")
     val lspHosts = HashMap<String, LspHost>()
     val lspLog = LspLog()
