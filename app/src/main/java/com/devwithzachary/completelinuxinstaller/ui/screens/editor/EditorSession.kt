@@ -40,6 +40,9 @@ class EditorSession : ViewModel() {
     var lspStatus by mutableStateOf("")
     val lspHosts = HashMap<String, LspHost>()
     val lspLog = LspLog()
+
+    /** The find bar: what it searches for survives the screen being left. */
+    val find = FindState()
     val hostScope: CoroutineScope get() = viewModelScope
     val tabs = mutableStateListOf<EditorTab>()
 

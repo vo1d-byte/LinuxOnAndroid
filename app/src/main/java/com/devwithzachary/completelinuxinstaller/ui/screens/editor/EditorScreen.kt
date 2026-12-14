@@ -165,6 +165,14 @@ fun EditorScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val liveRef = remember { LiveRef() }
+    val findController = remember { FindController(session.find, { liveRef.view }, scope) }
+    fun openSearch() {
+        findController.open(liveRef.view)
+    }
+    // another file, another text: the matches were of the one that is gone
+    LaunchedEffect(session.activeId) {
+        if (session.find.open) findController.close()
+    }
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
 
@@ -423,6 +431,9 @@ fun EditorScreen(
                     onClose = { requestClose(it) }
                 )
             }
+            if (session.find.open && active != null) {
+                FindBar(session.find, findController)
+            }
             if (active != null && missing.isNotEmpty()) {
                 ToolInstallBar(
                     missing = missing,
@@ -446,6 +457,7 @@ fun EditorScreen(
                                 view.tag = ViewState(editorColors.dark)
                                 configureView(view, editorColors, session.wordWrap)
                                 (view.tag as ViewState).colors = editorColors
+                                view.setSelectionMenu(EditorSelectionMenu(ctx, { active.name }, { openSearch() }))
                                 (view.tag as ViewState).parsers = session.parsersVersion
                                 liveRef.view = view
                                 attachTab(view, active) { loaded -> bindLsp(loaded, active) }
@@ -615,7 +627,7 @@ private fun autoPairsFor(fileName: String): List<AutoPair> {
 }
 
 /** The comment marks of the file's language, or null when the editor does not know them. */
-private fun commentStyleFor(fileName: String): CommentToggle.Style? {
+internal fun commentStyleFor(fileName: String): CommentToggle.Style? {
     val lang = EditorLanguages.forFile(fileName) ?: return null
     val style = CommentToggle.Style(lang.lineComments.firstOrNull(), lang.blockStart, lang.blockEnd)
     return if (style.hasLine || style.hasBlock) style else null

@@ -41,4 +41,17 @@
     <string name="editor_copy" translatable="false">Copy</string>
     <string name="editor_close" translatable="false">Close</string>
     <string name="editor_comment" translatable="false">Comment / uncomment</string>
+    <string name="editor_sel_search" translatable="false">search</string>
+    <string name="editor_sel_cut" translatable="false">cut</string>
+    <string name="editor_sel_copy" translatable="false">copy</string>
+    <string name="editor_sel_paste" translatable="false">paste</string>
+    <string name="editor_sel_select_all" translatable="false">select all</string>
+    <string name="editor_sel_comment" translatable="false">comment</string>
+    <string name="editor_sel_uncomment" translatable="false">uncomment</string>
+    <string name="editor_sel_share" translatable="false">share</string>
+    <string name="editor_sel_too_large" translatable="false">The selection is too large to send</string>
+    <string name="editor_find_hint" translatable="false">Find</string>
+    <string name="editor_replace_hint" translatable="false">Replace with</string>
+    <string name="editor_find_replace" translatable="false">Replace</string>
+    <string name="editor_find_replace_all" translatable="false">All</string>
 </resources>
