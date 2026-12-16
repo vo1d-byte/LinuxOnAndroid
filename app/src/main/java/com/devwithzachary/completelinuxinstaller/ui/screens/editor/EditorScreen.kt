@@ -69,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -104,6 +105,7 @@ import x.github.module.editor.input.CommentToggle
 import x.github.module.editor.structure.IndentationGuideProvider
 import x.github.module.editor.structure.PlainBracketMatcher
 import x.github.module.editor.view.EditorView
+import x.github.module.piecetable.common.Range
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -133,6 +135,33 @@ private class ViewState(var dark: Boolean) {
     var localBinding: LocalCompletionBinding? = null
     @Volatile var released = false
     var loaded = false
+}
+
+/** Lets the language server's binding, made once, talk to the screen as it is now. */
+private class LspUiProxy : LspUi {
+    var target: LspUi? = null
+
+    override fun message(text: String) {
+        target?.message(text)
+    }
+
+    override fun openLocation(place: PlaceRef) {
+        target?.openLocation(place)
+    }
+
+    override fun showLocations(title: String, places: List<PlaceRef>) {
+        target?.showLocations(title, places)
+    }
+
+    override fun promptRename(current: String, onConfirm: (String) -> Unit) {
+        target?.promptRename(current, onConfirm)
+    }
+
+    override fun chooseAction(title: String, titles: List<String>, onPick: (Int) -> Unit) {
+        target?.chooseAction(title, titles, onPick)
+    }
+
+    override fun hasUnsavedChanges(file: File): Boolean = target?.hasUnsavedChanges(file) ?: false
 }
 
 private class LiveRef {
@@ -208,6 +237,9 @@ fun EditorScreen(
     var showGoto by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showLspLog by remember { mutableStateOf(false) }
+    var locationsSheet by remember { mutableStateOf<Pair<String, List<PlaceRef>>?>(null) }
+    var renamePrompt by remember { mutableStateOf<Pair<String, (String) -> Unit>?>(null) }
+    var actionChooser by remember { mutableStateOf<Triple<String, List<String>, (Int) -> Unit>?>(null) }
 
     val parserStore = remember { ParserStore.get(context) }
     val parsersAvailable = remember { Highlighters.treeSitterBuilt && parserStore.isSupportedDevice }
@@ -244,21 +276,79 @@ fun EditorScreen(
         scope.launch { snackbar.showSnackbar(context.getString(id, *args)) }
     }
 
-    fun openFile(file: File) {
+    fun openFile(file: File, line: Int = 1, column: Int = 1) {
         val c = container ?: return
         scope.launch {
             val target = withContext(Dispatchers.IO) { EditorFiles.resolve(c.rootDir, file) }
             val existing = session.tabs.firstOrNull { it.id == target.absolutePath }
             if (existing != null) {
-                session.activate(existing)
+                if (line > 1 || column > 1) {
+                    existing.line = line
+                    existing.column = column
+                }
+                if (existing.id == session.activeId) {
+                    liveRef.view?.gotoLine(line, column, true)
+                } else {
+                    session.activate(existing)
+                }
                 return@launch
             }
             when (val probe = withContext(Dispatchers.IO) { EditorFiles.probe(target) }) {
-                EditorFiles.Probe.Ok -> session.add(EditorTab(target, c.id))
+                EditorFiles.Probe.Ok -> session.add(
+                    EditorTab(target, c.id).also {
+                        it.line = line
+                        it.column = column
+                    }
+                )
                 EditorFiles.Probe.TooLarge -> message(R.string.editor_too_large)
                 EditorFiles.Probe.Binary -> message(R.string.editor_binary)
                 is EditorFiles.Probe.Failed -> message(R.string.editor_open_failed, probe.message)
             }
+        }
+    }
+
+    fun navigateTo(place: PlaceRef) {
+        val file = place.file
+        if (file == null) {
+            message(R.string.editor_open_failed, place.uri)
+            return
+        }
+        val range = Range(place.line, place.column, place.endLine, place.endColumn)
+        val current = session.activeTab
+        if (current != null && current.file.absolutePath == file.absolutePath) {
+            liveRef.view?.let { v ->
+                v.setSelection(range)
+                v.scrollToRange(range)
+            }
+        } else {
+            openFile(file, place.line, place.column)
+        }
+    }
+
+    // what the language server of the file on screen asks of the screen (the newest one is used)
+    val lspUiProxy = remember { LspUiProxy() }
+    SideEffect {
+        lspUiProxy.target = object : LspUi {
+            override fun message(text: String) {
+                scope.launch { snackbar.showSnackbar(text) }
+            }
+
+            override fun openLocation(place: PlaceRef) = navigateTo(place)
+
+            override fun showLocations(title: String, places: List<PlaceRef>) {
+                locationsSheet = title to places
+            }
+
+            override fun promptRename(current: String, onConfirm: (String) -> Unit) {
+                renamePrompt = current to onConfirm
+            }
+
+            override fun chooseAction(title: String, titles: List<String>, onPick: (Int) -> Unit) {
+                actionChooser = Triple(title, titles, onPick)
+            }
+
+            override fun hasUnsavedChanges(file: File): Boolean =
+                session.tabs.any { it.modified && it.file.absolutePath == file.absolutePath }
         }
     }
 
@@ -337,7 +427,8 @@ fun EditorScreen(
             )
             val uri = LspSupport.uriOf(EditorFiles.guestPath(c.rootDir, tab.file))
             val binding = LspBinding(
-                view, host, uri, "rust", session.hostScope, state.localCompletion, state.localBinding
+                view, host, uri, "rust", session.hostScope, state.localCompletion, state.localBinding,
+                c.rootDir, lspUiProxy
             )
             state.lsp = binding
             binding.attach()
@@ -457,7 +548,9 @@ fun EditorScreen(
                                 view.tag = ViewState(editorColors.dark)
                                 configureView(view, editorColors, session.wordWrap)
                                 (view.tag as ViewState).colors = editorColors
-                                view.setSelectionMenu(EditorSelectionMenu(ctx, { active.name }, { openSearch() }))
+                                view.setSelectionMenu(
+                                    EditorSelectionMenu(ctx, { active.name }, { openSearch() }, { (view.tag as? ViewState)?.lsp })
+                                )
                                 (view.tag as ViewState).parsers = session.parsersVersion
                                 liveRef.view = view
                                 attachTab(view, active) { loaded -> bindLsp(loaded, active) }
@@ -581,6 +674,43 @@ fun EditorScreen(
             dismissButton = {
                 TextButton(onClick = { showLspLog = false }) { Text(context.getString(R.string.editor_close)) }
             }
+        )
+    }
+
+    locationsSheet?.let { (title, places) ->
+        LocationsSheet(
+            title = title,
+            places = places,
+            onPick = { place ->
+                locationsSheet = null
+                navigateTo(place)
+            },
+            onDismiss = { locationsSheet = null }
+        )
+    }
+
+    renamePrompt?.let { (current, confirm) ->
+        NameDialog(
+            title = context.getString(R.string.editor_lsp_rename_title),
+            confirmLabel = context.getString(R.string.editor_lsp_rename),
+            initial = current,
+            onConfirm = { name ->
+                renamePrompt = null
+                confirm(name.trim())
+            },
+            onDismiss = { renamePrompt = null }
+        )
+    }
+
+    actionChooser?.let { (title, titles, pick) ->
+        ActionChooser(
+            title = title,
+            titles = titles,
+            onPick = { index ->
+                actionChooser = null
+                pick(index)
+            },
+            onDismiss = { actionChooser = null }
         )
     }
 
@@ -1201,10 +1331,11 @@ private fun NameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
     label: String = "",
-    keyboardNumber: Boolean = false
+    keyboardNumber: Boolean = false,
+    initial: String = ""
 ) {
     val context = LocalContext.current
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },

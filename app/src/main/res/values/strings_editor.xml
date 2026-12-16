@@ -54,4 +54,21 @@
     <string name="editor_replace_hint" translatable="false">Replace with</string>
     <string name="editor_find_replace" translatable="false">Replace</string>
     <string name="editor_find_replace_all" translatable="false">All</string>
+    <string name="editor_lsp_hover" translatable="false">Show info</string>
+    <string name="editor_lsp_definition" translatable="false">Go to definition</string>
+    <string name="editor_lsp_references" translatable="false">Find references</string>
+    <string name="editor_lsp_rename" translatable="false">Rename</string>
+    <string name="editor_lsp_code_actions" translatable="false">Code actions</string>
+    <string name="editor_lsp_format" translatable="false">Format document</string>
+    <string name="editor_lsp_nothing" translatable="false">Nothing found</string>
+    <string name="editor_lsp_not_ready" translatable="false">The language server is not ready yet</string>
+    <string name="editor_lsp_failed" translatable="false">%1$s: %2$s</string>
+    <string name="editor_lsp_references_title" translatable="false">References</string>
+    <string name="editor_lsp_definitions_title" translatable="false">Definitions</string>
+    <string name="editor_lsp_actions_title" translatable="false">Code actions</string>
+    <string name="editor_lsp_rename_title" translatable="false">Rename to</string>
+    <string name="editor_lsp_renamed" translatable="false">Renamed in %1$d places</string>
+    <string name="editor_lsp_unsaved_elsewhere" translatable="false">%1$s has unsaved changes: save or close it first</string>
+    <string name="editor_lsp_already_formatted" translatable="false">Already formatted</string>
+    <string name="editor_lsp_action_needs_command" translatable="false">This action needs a command the editor cannot run</string>
 </resources>

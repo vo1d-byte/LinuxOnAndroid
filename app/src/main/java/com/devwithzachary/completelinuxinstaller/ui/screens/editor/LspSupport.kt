@@ -1,6 +1,11 @@
 package com.devwithzachary.completelinuxinstaller.ui.screens.editor
 
 import android.content.Context
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.Log
 import com.devwithzachary.completelinuxinstaller.engine.PRootConfig
 import com.devwithzachary.completelinuxinstaller.engine.PRootEngine
@@ -32,6 +37,10 @@ import x.github.module.lsp.LspClientListener
 import x.github.module.lsp.LspCompletionItem
 import x.github.module.lsp.LspDiagnostic
 import x.github.module.lsp.LspDocument
+import x.github.module.lsp.LspLocation
+import x.github.module.lsp.LspWorkspaceEdit
+import x.github.module.lsp.ServerFeatures
+import x.github.module.lsp.TextEdit
 import x.github.module.lsp.MessageKind
 import x.github.module.lsp.ProcessConnection
 import x.github.module.lsp.TextChange
@@ -165,8 +174,14 @@ class LspBinding(
     private val languageId: String,
     private val hostScope: CoroutineScope,
     private val local: LocalCompletion? = null,
-    private val localBinding: LocalCompletionBinding? = null
+    private val localBinding: LocalCompletionBinding? = null,
+    private val rootfs: File? = null,
+    private val ui: LspUi? = null
 ) {
+    private var features: ServerFeatures? = null
+    private var lastDiagnostics: List<LspDiagnostic> = emptyList()
+    private var signatureJob: Job? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var document: LspDocument? = null
     private var triggers: Set<String> = emptySet()
@@ -198,6 +213,7 @@ class LspBinding(
             }
             document = opened
             triggers = client.features?.completionTriggers.orEmpty()
+            features = client.features
             // the text may have changed while the document was opening
             scheduleSync(0)
             client.diagnostics.collect { all -> showDiagnostics(all[uri].orEmpty()) }
@@ -210,6 +226,8 @@ class LspBinding(
         view.onEdits = null
         completionJob?.cancel()
         syncJob?.cancel()
+        signatureJob?.cancel()
+        view.dismissInfo()
         view.setDiagnostics(emptyList())
         view.dismissCompletions()
         val doc = document
@@ -238,6 +256,11 @@ class LspBinding(
             last == null -> view.dismissCompletions()
             before.endsWith("::") && ":" in triggers -> requestCompletion(":")
             last == '.' && "." in triggers -> requestCompletion(".")
+            (last == '(' || last == ',') && features?.signatureHelp == true -> requestSignature()
+            last == ')' -> {
+                view.dismissInfo()
+                view.dismissCompletions()
+            }
             CompletionRanker.isWordChar(last) -> {
                 showLocalNow()
                 requestCompletion(null)
@@ -387,6 +410,7 @@ class LspBinding(
 
     private fun showDiagnostics(list: List<LspDiagnostic>) {
         if (closed) return
+        lastDiagnostics = list
         view.setDiagnostics(
             list.map { d ->
                 EditorView.Diagnostic(
@@ -397,6 +421,232 @@ class LspBinding(
             }
         )
     }
+
+    // region navigation: what the selection bar asks of the server
+
+    val canHover: Boolean get() = features?.hover == true
+    val canDefine: Boolean get() = features?.definition == true
+    val canFindReferences: Boolean get() = features?.references == true
+    val canRename: Boolean get() = features?.rename == true
+    val canFormat: Boolean get() = features?.formatting == true
+    val canCodeAction: Boolean get() = features?.codeAction == true
+
+    private fun cursorPosition() = TextPosition.fromOneBased(view.getCursorLine(), view.getCursorColumn())
+
+    /** Runs a request on the server's thread, with the text the cursor is in; null (and a message) if it fails. */
+    private suspend fun <T> ask(name: String, block: suspend (LspDocument) -> T): T? {
+        val doc = document
+        if (doc == null) {
+            ui?.message("The language server is not ready yet")
+            return null
+        }
+        val text = view.getText()
+        return try {
+            withContext(host.serial) {
+                doc.change(TextChange.full(text)) { text }
+                block(doc)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val reason = e.message ?: e.javaClass.simpleName
+            host.log.add("$name failed: $reason")
+            ui?.message("$name: ${reason.take(120)}")
+            null
+        }
+    }
+
+    /** The diagnostics at the cursor and what the server says of what is there. */
+    fun hover() {
+        scope.launch {
+            val here = view.diagnosticsAt(view.getCursorLine(), view.getCursorColumn())
+            val position = cursorPosition()
+            val info = if (canHover) ask("hover") { it.hover(position) } else null
+            val text = SpannableStringBuilder()
+            for (d in here) {
+                val (label, color) = when (d.severity) {
+                    EditorView.SEVERITY_ERROR -> "error" to 0xFFE5534B.toInt()
+                    EditorView.SEVERITY_WARNING -> "warning" to 0xFFD4A72C.toInt()
+                    EditorView.SEVERITY_INFORMATION -> "info" to 0xFF4FA3E0.toInt()
+                    else -> "hint" to 0xFF8B949E.toInt()
+                }
+                val start = text.length
+                text.append(label)
+                text.setSpan(ForegroundColorSpan(color), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                text.setSpan(StyleSpan(Typeface.BOLD), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                text.append(": ").append(d.message).append('\n')
+            }
+            info?.text?.takeIf { it.isNotBlank() }?.let { content ->
+                if (text.isNotEmpty()) text.append('\n')
+                text.append(if (info.isMarkdown) HoverMarkdown.render(content) else content.trim())
+            }
+            while (text.isNotEmpty() && text[text.length - 1] == '\n') text.delete(text.length - 1, text.length)
+            if (text.isEmpty()) ui?.message("Nothing found") else view.showInfo(text)
+        }
+    }
+
+    /** Where what is at the cursor is defined: there at once, or a list to choose from. */
+    fun definition() {
+        scope.launch {
+            val position = cursorPosition()
+            val found = ask("definition") { it.definition(position) } ?: return@launch
+            val places = found.mapNotNull { placeOf(it) }
+            when {
+                places.isEmpty() -> ui?.message("Nothing found")
+                places.size == 1 -> ui?.openLocation(places[0])
+                else -> ui?.showLocations("Definitions", places)
+            }
+        }
+    }
+
+    fun references() {
+        scope.launch {
+            val position = cursorPosition()
+            val found = ask("references") { it.references(position) } ?: return@launch
+            val places = found.mapNotNull { placeOf(it) }
+            if (places.isEmpty()) ui?.message("Nothing found") else ui?.showLocations("References", places)
+        }
+    }
+
+    private fun placeOf(location: LspLocation): PlaceRef? {
+        val root = rootfs ?: return null
+        val (startLine, startColumn) = location.range.start.toOneBased()
+        val (endLine, endColumn) = location.range.end.toOneBased()
+        return PlaceRef(LspFiles.fileForUri(root, location.uri), location.uri, startLine, startColumn, endLine, endColumn)
+    }
+
+    fun rename() {
+        val line = view.getCursorLine()
+        val column = view.getCursorColumn()
+        val word = wordAt(view.getTextBuffer().getLineContent(line), column - 1)
+        ui?.promptRename(word) { newName ->
+            if (newName.isNotBlank() && newName != word) scope.launch { doRename(newName) }
+        }
+    }
+
+    private fun wordAt(lineText: String, index: Int): String {
+        var start = index.coerceIn(0, lineText.length)
+        var end = start
+        while (start > 0 && CompletionRanker.isWordChar(lineText[start - 1])) start--
+        while (end < lineText.length && CompletionRanker.isWordChar(lineText[end])) end++
+        return lineText.substring(start, end)
+    }
+
+    private suspend fun doRename(newName: String) {
+        val position = cursorPosition()
+        val edit = ask("rename") { it.rename(position, newName) } ?: return
+        if (edit.isEmpty) {
+            ui?.message("Nothing to rename")
+            return
+        }
+        applyWorkspaceEdit(edit)?.let { count -> ui?.message("Renamed in $count places") }
+    }
+
+    /**
+     * Puts the edits of a rename or a code action in: those of this file in the editor at once
+     * (one step to undo), those of other files in the files; returns how many edits were made,
+     * or null if nothing was done (a file with unsaved changes is in the way).
+     */
+    private suspend fun applyWorkspaceEdit(edit: LspWorkspaceEdit): Int? {
+        val root = rootfs
+        val own = edit.changes.entries.firstOrNull { sameUri(it.key, uri) }?.value.orEmpty()
+        val others = ArrayList<Pair<File, List<TextEdit>>>()
+        for ((otherUri, edits) in edit.changes) {
+            if (sameUri(otherUri, uri) || edits.isEmpty()) continue
+            val file = root?.let { LspFiles.fileForUri(it, otherUri) } ?: continue
+            if (ui?.hasUnsavedChanges(file) == true) {
+                ui.message("${file.name} has unsaved changes: save or close it first")
+                return null
+            }
+            others.add(file to edits)
+        }
+        var count = 0
+        if (own.isNotEmpty() && view.applyTextEdits(own.map { editorRange(it.range) to it.newText })) count += own.size
+        for ((file, edits) in others) {
+            val done = withContext(Dispatchers.IO) {
+                runCatching { file.writeText(LspFiles.applyEdits(file.readText(), edits)) }.isSuccess
+            }
+            if (done) count += edits.size else ui?.message("Could not write ${file.name}")
+        }
+        return count
+    }
+
+    private fun sameUri(a: String, b: String) = android.net.Uri.decode(a) == android.net.Uri.decode(b)
+
+    fun format() {
+        scope.launch {
+            val edits = ask("format") { it.formatting(4, true) } ?: return@launch
+            if (edits.isEmpty()) {
+                ui?.message("Already formatted")
+                return@launch
+            }
+            view.applyTextEdits(edits.map { editorRange(it.range) to it.newText })
+        }
+    }
+
+    /** The fixes and changes the server offers for the selection (or the cursor), to choose from. */
+    fun codeActions() {
+        scope.launch {
+            val selection = view.getSelection()
+            val range = if (view.isSelected() && selection != null) {
+                TextRange(
+                    TextPosition.fromOneBased(selection.startLine, selection.startColumn),
+                    TextPosition.fromOneBased(selection.endLine, selection.endColumn)
+                )
+            } else {
+                cursorPosition().let { TextRange(it, it) }
+            }
+            val position = cursorPosition()
+            val here = lastDiagnostics.filter { position in it.range }
+            val actions = ask("code actions") { it.codeActions(range, here) } ?: return@launch
+            // those that are changes of text; the ones that are a command to the server cannot be run here
+            val usable = actions.filter { it.edit?.isEmpty == false }
+            if (usable.isEmpty()) {
+                ui?.message(if (actions.isEmpty()) "Nothing found" else "This action needs a command the editor cannot run")
+                return@launch
+            }
+            ui?.chooseAction("Code actions", usable.map { it.title }) { index ->
+                usable.getOrNull(index)?.edit?.let { change -> scope.launch { applyWorkspaceEdit(change) } }
+            }
+        }
+    }
+
+    // the signature of the call the cursor is in, the parameter being typed in color
+    private fun requestSignature() {
+        if (features?.signatureHelp != true) return
+        val doc = document ?: return
+        signatureJob?.cancel()
+        val position = cursorPosition()
+        signatureJob = scope.launch {
+            delay(40)
+            val text = view.getText()
+            val help = try {
+                withContext(host.serial) {
+                    doc.change(TextChange.full(text)) { text }
+                    doc.signatureHelp(position)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            val active = help?.active
+            if (active == null) {
+                view.dismissInfo()
+                return@launch
+            }
+            val (signature, index) = active
+            val parameter = signature.parameters.getOrNull(index)
+            val rendered = SpannableStringBuilder(HoverMarkdown.signature(signature.label, parameter?.start, parameter?.end))
+            parameter?.documentation?.takeIf { it.isNotBlank() }?.let {
+                rendered.append("\n\n").append(HoverMarkdown.render(it))
+            }
+            if (help.signatures.size > 1) rendered.append("\n(${help.activeSignature + 1}/${help.signatures.size})")
+            view.showInfo(rendered)
+        }
+    }
+
+    // endregion
 
     private fun editorRange(range: TextRange): Range {
         val (startLine, startColumn) = range.start.toOneBased()
