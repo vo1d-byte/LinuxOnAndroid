@@ -125,9 +125,45 @@ private data class EditorColors(
     val dark: Boolean
 )
 
+private val FIXED_DARK_COLORS = EditorColors(
+    background = 0xFF1B1D23.toInt(),
+    text = 0xFFD4D4D4.toInt(),
+    lineNumber = 0xFF6E7681.toInt(),
+    currentLineNumber = 0xFFC9D1D9.toInt(),
+    currentLine = 0xFF252830.toInt(),
+    selection = 0x553B82F6,
+    accent = 0xFF82AAFF.toInt(),
+    gutter = 0xFF1B1D23.toInt(),
+    divider = 0xFF30343C.toInt(),
+    dark = true
+)
+
+private val FIXED_LIGHT_COLORS = EditorColors(
+    background = 0xFFFFFFFF.toInt(),
+    text = 0xFF24292F.toInt(),
+    lineNumber = 0xFF8C959F.toInt(),
+    currentLineNumber = 0xFF24292F.toInt(),
+    currentLine = 0xFFF3F4F6.toInt(),
+    selection = 0x55338FFF,
+    accent = 0xFF0969DA.toInt(),
+    gutter = 0xFFF6F8FA.toInt(),
+    divider = 0xFFD0D7DE.toInt(),
+    dark = false
+)
+
+/** What of the settings the view itself shows. */
+private data class ViewSettings(
+    val fontSize: Float,
+    val tabSize: Int,
+    val lineNumbers: Boolean,
+    val indentGuides: Boolean,
+    val wrap: Boolean
+)
+
 /** Per-view bookkeeping, kept in the view's tag. */
 private class ViewState(var dark: Boolean) {
     var colors: EditorColors? = null
+    var applied: ViewSettings? = null
     var lsp: LspBinding? = null
     var parsers = 0
     var highlighterGeneration = 0
@@ -135,6 +171,13 @@ private class ViewState(var dark: Boolean) {
     var localBinding: LocalCompletionBinding? = null
     @Volatile var released = false
     var loaded = false
+}
+
+/** Whether the tab is of [path] or of a file in it (it is a folder). */
+private fun tabIsUnder(tab: EditorTab, path: File): Boolean {
+    val file = tab.file.absolutePath
+    val base = path.absolutePath
+    return file == base || file.startsWith("$base/")
 }
 
 /** Lets the language server's binding, made once, talk to the screen as it is now. */
@@ -193,6 +236,10 @@ fun EditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val settings = remember {
+        session.settings ?: EditorSettings(context.getSharedPreferences("editor_prefs", Context.MODE_PRIVATE))
+            .also { session.settings = it }
+    }
     val liveRef = remember { LiveRef() }
     val findController = remember { FindController(session.find, { liveRef.view }, scope) }
     fun openSearch() {
@@ -203,19 +250,35 @@ fun EditorScreen(
         if (session.find.open) findController.close()
     }
     val scheme = MaterialTheme.colorScheme
-    val dark = scheme.surface.luminance() < 0.5f
+    val appIsDark = scheme.surface.luminance() < 0.5f
+    val dark = when (settings.theme) {
+        "dark" -> true
+        "light" -> false
+        else -> appIsDark
+    }
 
-    val editorColors = EditorColors(
-        background = scheme.surface.toArgb(),
-        text = scheme.onSurface.toArgb(),
-        lineNumber = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
-        currentLineNumber = scheme.primary.toArgb(),
-        currentLine = scheme.surfaceContainerHigh.copy(alpha = 0.6f).toArgb(),
-        selection = scheme.primary.copy(alpha = 0.35f).toArgb(),
-        accent = scheme.primary.toArgb(),
-        gutter = scheme.surfaceContainerLow.toArgb(),
-        divider = scheme.outlineVariant.toArgb(),
-        dark = dark
+    val editorColors = when (settings.theme) {
+        "dark" -> FIXED_DARK_COLORS
+        "light" -> FIXED_LIGHT_COLORS
+        else -> EditorColors(
+            background = scheme.surface.toArgb(),
+            text = scheme.onSurface.toArgb(),
+            lineNumber = scheme.onSurfaceVariant.copy(alpha = 0.6f).toArgb(),
+            currentLineNumber = scheme.primary.toArgb(),
+            currentLine = scheme.surfaceContainerHigh.copy(alpha = 0.6f).toArgb(),
+            selection = scheme.primary.copy(alpha = 0.35f).toArgb(),
+            accent = scheme.primary.toArgb(),
+            gutter = scheme.surfaceContainerLow.toArgb(),
+            divider = scheme.outlineVariant.toArgb(),
+            dark = dark
+        )
+    }
+    val viewSettings = ViewSettings(
+        fontSize = settings.fontSize,
+        tabSize = settings.tabSize,
+        lineNumbers = settings.lineNumbers,
+        indentGuides = settings.indentGuides,
+        wrap = settings.wordWrap
     )
 
     val container: ContainerInstance? = remember(containers, session.containerId, defaultContainerId) {
@@ -237,6 +300,7 @@ fun EditorScreen(
     var showGoto by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showLspLog by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var locationsSheet by remember { mutableStateOf<Pair<String, List<PlaceRef>>?>(null) }
     var renamePrompt by remember { mutableStateOf<Pair<String, (String) -> Unit>?>(null) }
     var actionChooser by remember { mutableStateOf<Triple<String, List<String>, (Int) -> Unit>?>(null) }
@@ -471,7 +535,7 @@ fun EditorScreen(
                 hasFile = active != null,
                 canRun = runnable,
                 menuOpen = menuOpen,
-                wordWrap = session.wordWrap,
+                wordWrap = settings.wordWrap,
                 onFiles = { showFiles = true },
                 onUndo = { liveRef.view?.undo() },
                 onRedo = { liveRef.view?.redo() },
@@ -500,7 +564,10 @@ fun EditorScreen(
                     val style = active?.let { commentStyleFor(it.name) }
                     if (style != null) liveRef.view?.toggleComment(style)
                 },
-                onToggleWrap = { session.wordWrap = !session.wordWrap },
+                onToggleWrap = {
+                    settings.wordWrap = !settings.wordWrap
+                    settings.save()
+                },
                 onCloseTab = { session.activeTab?.let { requestClose(it) } },
                 showLsp = active != null && EditorTools.lspRequirement(active.name) != null,
                 lspOn = session.lspEnabled,
@@ -511,7 +578,8 @@ fun EditorScreen(
                 },
                 onShowLspLog = { showLspLog = true },
                 showParsers = parsersAvailable,
-                onParsers = { showParsers = true }
+                onParsers = { showParsers = true },
+                onSettings = { showSettings = true }
             )
 
             if (session.tabs.isNotEmpty()) {
@@ -546,8 +614,9 @@ fun EditorScreen(
                             factory = { ctx ->
                                 val view = CodeEditorView(ctx)
                                 view.tag = ViewState(editorColors.dark)
-                                configureView(view, editorColors, session.wordWrap)
+                                configureView(view, editorColors, viewSettings)
                                 (view.tag as ViewState).colors = editorColors
+                                (view.tag as ViewState).applied = viewSettings
                                 view.setSelectionMenu(
                                     EditorSelectionMenu(ctx, { active.name }, { openSearch() }, { (view.tag as? ViewState)?.lsp })
                                 )
@@ -570,8 +639,10 @@ fun EditorScreen(
                                         installHighlighter(view, active, editorColors.dark)
                                     }
                                 }
-                                val wrap = session.wordWrap
-                                if (view.isWordwrap() != wrap) view.setWordwrap(wrap)
+                                if (state != null && state.applied != viewSettings) {
+                                    state.applied = viewSettings
+                                    applyViewSettings(view, viewSettings)
+                                }
                             },
                             onRelease = { view ->
                                 releaseTab(view, active)
@@ -611,7 +682,20 @@ fun EditorScreen(
                 openFile(file)
             },
             onDismiss = { showFiles = false },
-            onMessage = { id -> message(id) }
+            onMessage = { id -> message(id) },
+            showHidden = settings.showHidden,
+            onBeforeChange = { path ->
+                val blocking = session.tabs.firstOrNull { tabIsUnder(it, path) && it.modified }
+                if (blocking != null) message(R.string.editor_lsp_unsaved_elsewhere, blocking.name)
+                blocking == null
+            },
+            onChanged = { path -> session.tabs.filter { tabIsUnder(it, path) }.forEach { session.close(it) } },
+            onTerminalAt = { target ->
+                onRunInTerminal(
+                    "cd " + EditorFiles.shellQuote(EditorFiles.guestPath(container.rootDir, target)),
+                    container.id
+                )
+            }
         )
     }
 
@@ -714,6 +798,8 @@ fun EditorScreen(
         )
     }
 
+    if (showSettings) EditorSettingsDialog(settings) { showSettings = false }
+
     if (showGoto) {
         NameDialog(
             title = context.getString(R.string.editor_goto_line),
@@ -731,22 +817,26 @@ fun EditorScreen(
 
 // region editor view plumbing
 
-private fun configureView(view: EditorView, colors: EditorColors, wrap: Boolean) {
+private fun configureView(view: EditorView, colors: EditorColors, settings: ViewSettings) {
     view.setTypeface(Typeface.MONOSPACE)
-    view.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, view.resources.displayMetrics))
-    view.setTabSize(4)
-    view.setWordwrap(wrap)
     view.setGutterEnabled(true)
-    view.setLineNumbersVisible(true)
 
     // typing: indentation of the line above, closing brackets and quotes, matching bracket
-    view.setIndentUnit("    ")
     view.setAutoIndent(true)
     view.setAutoPairs(AutoPair.DEFAULTS)
     view.setBracketMatcher(PlainBracketMatcher())
     view.setBracketMatchStyle()
-    view.setIndentGuideProvider(IndentationGuideProvider(4))
+    applyViewSettings(view, settings)
     applyColors(view, colors)
+}
+
+private fun applyViewSettings(view: EditorView, settings: ViewSettings) {
+    view.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, settings.fontSize, view.resources.displayMetrics))
+    view.setTabSize(settings.tabSize)
+    view.setIndentUnit(" ".repeat(settings.tabSize))
+    view.setLineNumbersVisible(settings.lineNumbers)
+    view.setIndentGuideProvider(if (settings.indentGuides) IndentationGuideProvider(settings.tabSize) else null)
+    if (view.isWordwrap() != settings.wrap) view.setWordwrap(settings.wrap)
 }
 
 /** The pairs that close themselves in this file: a `'` is a lifetime or an apostrophe in many places. */
@@ -901,7 +991,8 @@ private fun EditorTopBar(
     onToggleLsp: () -> Unit,
     onShowLspLog: () -> Unit,
     showParsers: Boolean,
-    onParsers: () -> Unit
+    onParsers: () -> Unit,
+    onSettings: () -> Unit
 ) {
     val context = LocalContext.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -990,6 +1081,10 @@ private fun EditorTopBar(
                                 onClick = { onMenu(false); onParsers() }
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text(context.getString(R.string.editor_settings)) },
+                            onClick = { onMenu(false); onSettings() }
+                        )
                         DropdownMenuItem(
                             text = { Text(context.getString(R.string.editor_close_tab)) },
                             onClick = { onMenu(false); onCloseTab() }
@@ -1149,6 +1244,10 @@ private fun EmptyState(hasContainer: Boolean, onBrowse: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FilesSheet(
+    showHidden: Boolean,
+    onBeforeChange: (File) -> Boolean,
+    onChanged: (File) -> Unit,
+    onTerminalAt: (File) -> Unit,
     containers: List<ContainerInstance>,
     container: ContainerInstance,
     dir: File,
@@ -1165,6 +1264,8 @@ private fun FilesSheet(
     var refresh by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf<Boolean?>(null) } // true = file, false = folder
     var containerMenu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<EditorFiles.Entry?>(null) }
+    var deleting by remember { mutableStateOf<EditorFiles.Entry?>(null) }
 
     val entries by produceState<List<EditorFiles.Entry>?>(initialValue = null, dir, refresh) {
         value = null
@@ -1236,7 +1337,7 @@ private fun FilesSheet(
             }
             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
 
-            val list = entries
+            val list = entries?.filter { showHidden || !it.name.startsWith(".") }
             when {
                 list == null -> Box(Modifier.fillMaxWidth().padding(24.dp)) {
                     Text("…", modifier = Modifier.align(Alignment.Center))
@@ -1263,6 +1364,27 @@ private fun FilesSheet(
                             headlineContent = {
                                 Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
+                            trailingContent = {
+                                EntryMenu(
+                                    entry = entry,
+                                    onRename = { renaming = entry },
+                                    onDelete = { deleting = entry },
+                                    onDuplicate = {
+                                        scope.launch {
+                                            val done = withContext(Dispatchers.IO) { EditorFiles.duplicate(dir, entry) }
+                                            if (done.isSuccess) refresh++ else onMessage(R.string.editor_action_failed)
+                                        }
+                                    },
+                                    onCopyPath = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText("path", EditorFiles.guestPath(rootfs, File(dir, entry.name)))
+                                        )
+                                        onMessage(R.string.editor_path_copied)
+                                    },
+                                    onTerminal = { onTerminalAt(if (entry.isDir) entry.file else dir) }
+                                )
+                            },
                             supportingContent = if (!entry.isDir || entry.isLink) {
                                 {
                                     Text(
@@ -1281,6 +1403,63 @@ private fun FilesSheet(
                 }
             }
         }
+    }
+
+    renaming?.let { entry ->
+        NameDialog(
+            title = context.getString(R.string.editor_menu_rename),
+            confirmLabel = context.getString(R.string.editor_menu_rename),
+            initial = entry.name,
+            onConfirm = { name ->
+                renaming = null
+                val path = File(dir, entry.name)
+                if (name.trim() != entry.name && onBeforeChange(path)) {
+                    scope.launch {
+                        val done = withContext(Dispatchers.IO) { EditorFiles.rename(dir, entry, name) }
+                        if (done.isSuccess) {
+                            onChanged(path)
+                            refresh++
+                        } else {
+                            onMessage(R.string.editor_action_failed)
+                        }
+                    }
+                }
+            },
+            onDismiss = { renaming = null }
+        )
+    }
+
+    deleting?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(context.getString(R.string.editor_delete_title, entry.name)) },
+            text = {
+                Text(
+                    EditorFiles.guestPath(rootfs, File(dir, entry.name)) + "\n\n" +
+                        context.getString(if (entry.isDir && !entry.isLink) R.string.editor_delete_folder else R.string.editor_delete_file)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    val path = File(dir, entry.name)
+                    if (onBeforeChange(path)) {
+                        scope.launch {
+                            val done = withContext(Dispatchers.IO) { EditorFiles.delete(dir, entry) }
+                            if (done.isSuccess) {
+                                onChanged(path)
+                                refresh++
+                            } else {
+                                onMessage(R.string.editor_action_failed)
+                            }
+                        }
+                    }
+                }) { Text(context.getString(R.string.editor_menu_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text(context.getString(R.string.editor_cancel)) }
+            }
+        )
     }
 
     creating?.let { isFile ->

@@ -37,6 +37,9 @@ class EditorSession : ViewModel() {
 
     /** The saved choice is read once per session (it is what the user left, not what this class starts with). */
     var lspRestored = false
+
+    /** What the user chose for the editor (made by the screen, which has the context). */
+    var settings: EditorSettings? = null
     var lspStatus by mutableStateOf("")
     val lspHosts = HashMap<String, LspHost>()
     val lspLog = LspLog()

@@ -71,4 +71,26 @@
     <string name="editor_lsp_unsaved_elsewhere" translatable="false">%1$s has unsaved changes: save or close it first</string>
     <string name="editor_lsp_already_formatted" translatable="false">Already formatted</string>
     <string name="editor_lsp_action_needs_command" translatable="false">This action needs a command the editor cannot run</string>
+    <string name="editor_menu_rename" translatable="false">Rename</string>
+    <string name="editor_menu_delete" translatable="false">Delete</string>
+    <string name="editor_menu_duplicate" translatable="false">Duplicate</string>
+    <string name="editor_menu_copy_path" translatable="false">Copy path</string>
+    <string name="editor_menu_terminal" translatable="false">Open in terminal</string>
+    <string name="editor_delete_title" translatable="false">Delete %1$s?</string>
+    <string name="editor_delete_folder" translatable="false">The folder and everything in it will be deleted.</string>
+    <string name="editor_delete_file" translatable="false">This cannot be undone.</string>
+    <string name="editor_action_failed" translatable="false">That did not work (does the name exist already, or is it not allowed?)</string>
+    <string name="editor_path_copied" translatable="false">Path copied</string>
+    <string name="editor_settings" translatable="false">Editor settings</string>
+    <string name="editor_set_font_size" translatable="false">Font size</string>
+    <string name="editor_set_tab_size" translatable="false">Indentation (spaces)</string>
+    <string name="editor_set_theme" translatable="false">Editor colors</string>
+    <string name="editor_theme_app" translatable="false">Like the app</string>
+    <string name="editor_theme_dark" translatable="false">Dark</string>
+    <string name="editor_theme_light" translatable="false">Light</string>
+    <string name="editor_set_word_wrap" translatable="false">Wrap long lines</string>
+    <string name="editor_set_line_numbers" translatable="false">Line numbers</string>
+    <string name="editor_set_indent_guides" translatable="false">Indentation guides</string>
+    <string name="editor_set_show_hidden" translatable="false">Show hidden files</string>
+    <string name="editor_set_reset" translatable="false">Reset</string>
 </resources>

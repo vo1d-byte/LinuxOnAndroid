@@ -108,6 +108,48 @@ object EditorFiles {
         return entries
     }
 
+    fun rename(dir: File, entry: Entry, newName: String): Result<File> = runCatching {
+        require(isValidName(newName)) { "invalid name" }
+        val from = File(dir, entry.name)
+        val to = File(dir, newName.trim())
+        check(!to.exists()) { "already exists" }
+        check(from.renameTo(to)) { "rename failed" }
+        to
+    }
+
+    /** Deletes the entry; a link is only unlinked, and a folder is emptied without following links. */
+    fun delete(dir: File, entry: Entry): Result<Unit> = runCatching {
+        check(deleteTree(File(dir, entry.name))) { "delete failed" }
+    }
+
+    private fun deleteTree(file: File): Boolean {
+        val isLink = try {
+            Os.readlink(file.absolutePath)
+            true
+        } catch (e: ErrnoException) {
+            false
+        }
+        if (!isLink && file.isDirectory) {
+            file.listFiles()?.forEach { child -> if (!deleteTree(child)) return false }
+        }
+        return file.delete()
+    }
+
+    fun duplicate(dir: File, entry: Entry): Result<File> = runCatching {
+        check(!entry.isDir) { "folders cannot be copied here" }
+        val dot = entry.name.lastIndexOf('.')
+        val hasExtension = dot > 0
+        val base = if (hasExtension) entry.name.substring(0, dot) else entry.name
+        val extension = if (hasExtension) entry.name.substring(dot) else ""
+        var number = 1
+        var copy: File
+        do {
+            copy = File(dir, base + " copy" + (if (number > 1) " $number" else "") + extension)
+            number++
+        } while (copy.exists())
+        File(dir, entry.name).copyTo(copy)
+    }
+
     fun isValidName(name: String): Boolean {
         val trimmed = name.trim()
         return trimmed.isNotEmpty() && trimmed != "." && trimmed != ".." &&
